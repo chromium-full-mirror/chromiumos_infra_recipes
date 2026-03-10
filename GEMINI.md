@@ -32,7 +32,18 @@ Read all the essential documentation before working on this repo.
 
 ### Testing Changes
 
-Run `./recipes.py test train` to test changes to the recipes. This may generate changes in the expectation files.
+Run `./recipes.py test train` to test changes to the recipes. This may generate changes in the expectation files. Ensure all tests pass.
+
+### Pre-commit and Upload Workflows
+
+Before committing and uploading changes, run the repository's lint, format, and pre-upload checks so `repo upload` succeeds:
+
+1.  **Linting:** Run `cros lint <modified_files>` (e.g., `cros lint recipes/firmware_orchestrator.py`).
+2.  **Formatting:**
+    *   For Python files, run `git cl format --no-clang-format --python` (matching `repohooks/check_format.py`; omitting `--no-clang-format` invokes `clang-format` on `.proto` files).
+    *   For `.proto` and `OWNERS*` files, run `cros format <modified_files>`.
+3.  **Pre-upload Hooks:** Run `../../src/repohooks/pre-upload.py` after committing (or pass `--pre-submit` before committing) to run all `PRESUBMIT.cfg` checks locally, including license headers and resource unit tests (`repohooks/check_resource_unit_tests.py`).
+4.  **Uploading:** Always upload CLs with `repo upload` (never `git cl upload`, which `PRESUBMIT.py` blocks).
 
 ## Development Tips
 
