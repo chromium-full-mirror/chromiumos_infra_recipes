@@ -249,6 +249,48 @@ def upload_firmware_prebuilts(api: RecipeApi, unsigned_shellball_path: Path,
         non_repo_checkout=True, upload_options=['banned-words~skip'])
     if abandon:
       api.gerrit.abandon_change(change)
+
+    # -------------------------------------------------------------------------
+    # Upload uprev to chromeos/firmware-config (Chromium OS config)
+    # uprev_firmware_config.py writes only to signed/<board>/ (outside
+    # <board>/.*) so fwpackager-<board>-poller is not re-triggered.
+    # -------------------------------------------------------------------------
+    api.step.empty('Uprev chromeos/firmware-config texts')
+    with api.context(cwd=fw_config_path):
+      # Shellball path in GCS
+      gs_bucket = api.signing.gs_upload_bucket or 'chromeos-firmwareupdate'
+      shellball_name = api.path.basename(shellball_path)
+      shellball_gs_uri = f'gs://{gs_bucket}/{target}/{version}/{shellball_name}'
+
+      api.step(
+          'update textproto files',
+          [
+              'vpython3',
+              './uprev_firmware_config.py',
+              '--board',
+              target,
+              '--uri',
+              shellball_gs_uri,
+          ],
+      )
+
+      diff_lines_cros = api.git.get_working_dir_diff_files()
+      if diff_lines_cros:
+        api.git.add_all()
+        api.git.commit(commit_msg)
+        fw_change = api.gerrit.create_change(
+            'chromeos/firmware-config',
+            ref=api.git.get_branch_ref('main'),
+            project_path=fw_config_path,
+            reviewers=(CL_REVIEWERS
+                       if not api.cros_infra_config.is_staging else []),
+            ccs=ccs if not api.cros_infra_config.is_staging else [],
+            non_repo_checkout=True,
+            upload_options=['banned-words~skip'],
+        )
+        if abandon:
+          api.gerrit.abandon_change(fw_change)
+
     return f'Updated firmware prebuilts for {target}'
 
 
@@ -523,7 +565,24 @@ def GenTests(api: RecipeTestApi):
       api.post_check(post_process.MustRun, 'create symlink (2)'),
       api.post_check(post_process.MustRun, 'git commit'),
       api.post_check(post_process.DoesNotRun, 'abandon CL 1'),
-      api.post_check(post_process.DoesNotRun, 'git commit (2)'),
+      api.post_check(
+          post_process.StepCommandContains,
+          'update textproto files',
+          [
+              'vpython3',
+              './uprev_firmware_config.py',
+              '--board',
+              'kukui',
+              '--uri',
+              'gs://signed-firmware/kukui/4.0/signed_firmware.bin',
+          ],
+      ),
+      api.post_check(post_process.MustRun, 'git commit (2)'),
+      api.post_check(
+          post_process.MustRun,
+          'create gerrit change for chromeos/firmware-config',
+      ),
+      api.post_check(post_process.DoesNotRun, 'abandon CL 1 (2)'),
       api.post_check(post_process.MustRun, 'snoop: report_stage'),
       api.post_check(
           post_process.StepCommandContains,
@@ -806,6 +865,8 @@ def GenTests(api: RecipeTestApi):
           ['\"keyset\": \"DevPreMPKeys\"']),
       api.post_check(post_process.MustRun, 'git commit'),
       api.post_check(post_process.MustRun, 'abandon CL 1'),
+      api.post_check(post_process.MustRun, 'git commit (2)'),
+      api.post_check(post_process.MustRun, 'abandon CL 1 (2)'),
       # Omit reviewers and cc in staging.
       api.post_check(
           post_process.StepCommandDoesNotContain,
@@ -814,6 +875,14 @@ def GenTests(api: RecipeTestApi):
       api.post_check(
           post_process.StepCommandDoesNotContain,
           'create gerrit change for /device/google/desktop/kukui-prebuilts/.git_cl upload',
+          '--cc'),
+      api.post_check(
+          post_process.StepCommandDoesNotContain,
+          'create gerrit change for chromeos/firmware-config.git_cl upload',
+          '--reviewers'),
+      api.post_check(
+          post_process.StepCommandDoesNotContain,
+          'create gerrit change for chromeos/firmware-config.git_cl upload',
           '--cc'),
       api.post_check(
           post_process.MustRun,
@@ -826,6 +895,39 @@ def GenTests(api: RecipeTestApi):
       api.post_process(post_process.DropExpectation),
       build_target='kukui',
       bucket='staging',
+      builder='firmware-packager-android-kukui-main',
+  )
+
+  yield api.build_menu.test(
+      'firmware-config-unchanged',
+      api.properties(
+          **{
+              '$chromeos/cros_release': {
+                  'channels': [common_pb2.CHANNEL_AGNOSTIC],
+              },
+              '$chromeos/signing':
+                  MessageToDict(
+                      SigningProperties(
+                          local_signing=True,
+                          gs_upload_bucket='signed-firmware',
+                          use_dev_keys=True,
+                      )),
+          }),
+      api.step_data(
+          'get latest prebuilt version for kukui.gsutil reading '
+          'LATEST-SHELLBALL version',
+          retcode=1,
+      ),
+      api.step_data('git status (2)', stdout=api.raw_io.output('')),
+      api.post_check(post_process.MustRun, 'git commit'),
+      api.post_check(post_process.MustRun, 'update textproto files'),
+      api.post_check(post_process.DoesNotRun, 'git commit (2)'),
+      api.post_check(
+          post_process.DoesNotRun,
+          'create gerrit change for chromeos/firmware-config',
+      ),
+      api.post_process(post_process.DropExpectation),
+      build_target='kukui',
       builder='firmware-packager-android-kukui-main',
   )
 
