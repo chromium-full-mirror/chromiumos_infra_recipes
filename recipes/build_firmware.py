@@ -394,6 +394,14 @@ def RunSteps(api, properties):
           else:
             child_builder = builder
 
+        shard_tags = api.buildbucket.tags(
+            parent_buildbucket_id=str(api.buildbucket.build.id),
+            **{
+                'hide-in-gerrit': 'true',
+                'hide-test-results-in-gerrit': 'true',
+            },
+        )
+
         for i in range(1, shard_count + 1):
           props = dict(api.cv.props_for_child_build)
           props.update(api.cros_infra_config.props_for_child_build)
@@ -412,6 +420,7 @@ def RunSteps(api, properties):
                   bucket=bucket,
                   builder=child_builder,
                   properties=props,
+                  tags=shard_tags,
                   gerrit_changes=api.buildbucket.build.input.gerrit_changes,
                   gitiles_commit=gitiles_commit,
                   as_shadow_if_parent_is_led=True,
@@ -2078,7 +2087,13 @@ def GenTests(api):
           post_process.LogContains,
           "schedule and wait for shards.buildbucket.schedule",
           "request",
-          ['"builder": "firmware-zephyr-cov-cq"'],
+          [
+              '"builder": "firmware-zephyr-cov-cq"',
+              '"key": "hide-in-gerrit"',
+              '"value": "true"',
+              '"key": "hide-test-results-in-gerrit"',
+              '"key": "parent_buildbucket_id"',
+          ],
       ),
       api.post_process(post_process.DropExpectation),
       cq=True,
@@ -2112,7 +2127,11 @@ def GenTests(api):
           post_process.LogContains,
           "schedule and wait for shards.buildbucket.schedule",
           "request",
-          ['"builder": "custom-worker-cq"'],
+          [
+              '"builder": "custom-worker-cq"',
+              '"key": "hide-in-gerrit"',
+              '"value": "true"',
+          ],
       ),
       api.post_process(post_process.DropExpectation),
       cq=True,
