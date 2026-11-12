@@ -15,6 +15,7 @@ a branch, and that branch should be as short-lived as possible.
 
 import collections
 import contextlib
+import json
 import os
 from pathlib import Path
 import re
@@ -162,6 +163,36 @@ def _extract_coverage_artifacts(completed_builds):
     if gs_bucket and gs_path:
       results.append((gs_bucket, gs_path, b.id))
   return results
+
+
+def _parse_trailing_json_object(stdout: str) -> Dict[str, Any]:
+  """Extracts the trailing JSON object from stdout preceded by log lines.
+
+  Handles both single-line JSON (AP merge_shards) and indented multi-line
+  JSON after non-JSON log lines (Zephyr merge_shards).
+
+  Args:
+    stdout: Raw stdout text captured from `merge coverage shards`.
+
+  Returns:
+    Parsed trailing JSON object dict, or an empty dict if no valid trailing
+    JSON object is present.
+  """
+  text = stdout.rstrip()
+  if not text.endswith('}'):
+    return {}
+  decoder = json.JSONDecoder()
+  idx = text.rfind('{')
+  while idx != -1:
+    try:
+      obj, end = decoder.raw_decode(text, idx)
+    except ValueError:
+      pass
+    else:
+      if end == len(text):
+        return obj
+    idx = text.rfind('{', 0, idx)
+  return {}
 
 
 def _extract_shard_bundle_entries(
@@ -464,6 +495,7 @@ def RunSteps(api, properties):
           if b.status != bb_common_pb2.SUCCESS:
             failed_ids.append(str(b.id))
 
+        coverage_line = ''
         if properties.code_coverage:
           # Setup workspace to use cros_sdk
           with api.build_menu.setup_workspace(), api.cros_sdk.cleanup_context():
@@ -494,10 +526,39 @@ def RunSteps(api, properties):
                 '--merge-dir',
                 f'{chroot_fw_dir}/shards',
             ]
-            api.cros_sdk.run(
+            step_result = api.cros_sdk.run(
                 'merge coverage shards',
                 cmd,
+                stdout=api.raw_io.output_text(add_output_log=True),
             )
+
+            coverage_summary = {}
+            if step_result.stdout:
+              parsed_output = _parse_trailing_json_object(step_result.stdout)
+              metrics = parsed_output.get('metrics')
+              metrics_list = (
+                  metrics.get('value') if isinstance(metrics, dict) else None)
+              if isinstance(metrics_list, list):
+                coverage_summary = {
+                    metric['name']: {
+                        'coverage_percent': metric.get('coveragePercent', 0),
+                        'covered_lines': metric.get('coveredLines', 0),
+                        'total_lines': metric.get('totalLines', 0),
+                    } for metric in metrics_list if isinstance(metric, dict) and
+                    isinstance(metric.get('name'), str) and metric['name']
+                }
+
+            if coverage_summary:
+              primary = (
+                  coverage_summary.get('ALL_MERGED') or
+                  coverage_summary.get('ALL_FILTERED') or
+                  next(iter(coverage_summary.values())))
+              coverage_line = (
+                  f"Line coverage: {primary['coverage_percent']}% "
+                  f"({primary['covered_lines']}/{primary['total_lines']})")
+              step_prop = api.easy.set_properties_step(
+                  'output coverage summary', coverage_summary=coverage_summary)
+              step_prop.presentation.step_text = coverage_line
 
             api.build_menu.upload_artifacts(
                 config=config,
@@ -511,23 +572,38 @@ def RunSteps(api, properties):
                 upload_coverage=True,
             )
 
-        if failed_ids:
-          pres.step_text = f'{len(failed_ids)} shards failed.'
-          pres.status = api.step.FAILURE
-          raise api.step.StepFailure(f"shards failed: {','.join(failed_ids)}")
-
-        pres.step_text = 'All shards succeeded.'
-        if not legacy_coord and location == common_pb2.PLATFORM_ZEPHYR:
-          shard_entries, missing_ids, shard_binary_sizes = (
-              _extract_shard_bundle_entries(completed_builds))
-          if missing_ids:
-            pres.step_text = f'{len(missing_ids)} shards missing artifacts.'
+        try:
+          if failed_ids:
+            pres.step_text = f'{len(failed_ids)} shards failed.'
             pres.status = api.step.FAILURE
-            raise api.step.StepFailure(
-                f"shards missing artifacts: {','.join(missing_ids)}")
-          is_merge_coordinator = True
+            raise api.step.StepFailure(f"shards failed: {','.join(failed_ids)}")
+
+          if not legacy_coord and location == common_pb2.PLATFORM_ZEPHYR:
+            shard_entries, missing_ids, shard_binary_sizes = (
+                _extract_shard_bundle_entries(completed_builds))
+            if missing_ids:
+              pres.step_text = f'{len(missing_ids)} shards missing artifacts.'
+              pres.status = api.step.FAILURE
+              raise api.step.StepFailure(
+                  f"shards missing artifacts: {','.join(missing_ids)}")
+            is_merge_coordinator = True
+
+          summary_lines = [f'All {shard_count} shards succeeded.']
+          if coverage_line:
+            summary_lines.append(coverage_line)
+          summary_markdown = '\n\n'.join(summary_lines)
+          pres.step_text = summary_lines[-1]
+        finally:
+          if not is_merge_coordinator:
+            snapshot_sha = api.src_state.gitiles_commit.id
+            if snapshot_sha:
+              api.easy.set_properties_step(got_revision=snapshot_sha,
+                                           step_name='output got_revision')
       if not is_merge_coordinator:
-        return result_pb2.RawResult(status=bb_common_pb2.SUCCESS)
+        return result_pb2.RawResult(
+            status=bb_common_pb2.SUCCESS,
+            summary_markdown=summary_markdown,
+        )
 
     with api.failures.ignore_exceptions():
       with api.step.nest('checking attestation eligibility') as pres:
@@ -2026,6 +2102,49 @@ def GenTests(api):
       },
   )
 
+  # Order ALL_FILTERED before ALL_MERGED (matching real Zephyr stdout) so
+  # tests prove ALL_MERGED takes priority over insertion order.
+  mock_coverage_data = {
+      "metrics": {
+          "value": [
+              {
+                  "name": "ALL_FILTERED",
+                  "coveragePercent": 86.2,
+                  "coveredLines": 10000,
+                  "totalLines": 11600,
+              },
+              {
+                  "name": "ALL_MERGED",
+                  "coveragePercent": 84.5,
+                  "coveredLines": 12345,
+                  "totalLines": 15000,
+              },
+          ]
+      }
+  }
+  expected_coverage_summary = {
+      "ALL_MERGED": {
+          "coverage_percent": 84.5,
+          "covered_lines": 12345,
+          "total_lines": 15000,
+      },
+      "ALL_FILTERED": {
+          "coverage_percent": 86.2,
+          "covered_lines": 10000,
+          "total_lines": 11600,
+      },
+  }
+  expected_coverage_summary_re = (
+      r"^All 2 shards succeeded\.\n\nLine coverage: 84\.5% \(12345/15000\)$")
+  mock_coverage_metrics = json.dumps(mock_coverage_data)
+  mock_zephyr_coverage_stdout = (
+      "INFO:zmake.repository_prep:Copying files {override}\n"
+      "cd /tmp/shard_0; tar xvjf shard_0_coverage.tbz2\n"
+      "lcov.info\n"
+      "Summary coverage rate:\n"
+      "  lines.......: 84.5% (12345 of 15000 lines)\n" +
+      json.dumps(mock_coverage_data, indent=2, sort_keys=True) + "\n")
+
   yield test(
       "dynamic-shard-fanout",
       api.post_check(
@@ -2035,6 +2154,19 @@ def GenTests(api):
       api.buildbucket.simulated_collect_output(
           [b1, b2, b3, b4],
           step_name="schedule and wait for shards.collect shard builds",
+      ),
+      api.step_data(
+          "schedule and wait for shards.merge coverage shards",
+          stdout=api.raw_io.output_text(mock_coverage_metrics),
+      ),
+      api.post_check(
+          post_process.PropertyEquals,
+          "coverage_summary",
+          expected_coverage_summary,
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          expected_coverage_summary_re,
       ),
       cq=True,
       dry_run=True,
@@ -2083,6 +2215,10 @@ def GenTests(api):
           [b1, b2, b3, b4],
           step_name="schedule and wait for shards.collect shard builds",
       ),
+      api.step_data(
+          "schedule and wait for shards.merge coverage shards",
+          stdout=api.raw_io.output_text(mock_coverage_metrics),
+      ),
       api.post_check(
           post_process.LogContains,
           "schedule and wait for shards.buildbucket.schedule",
@@ -2095,6 +2231,15 @@ def GenTests(api):
               '"key": "parent_buildbucket_id"',
           ],
       ),
+      api.post_check(
+          post_process.PropertyEquals,
+          "coverage_summary",
+          expected_coverage_summary,
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          expected_coverage_summary_re,
+      ),
       api.post_process(post_process.DropExpectation),
       cq=True,
       dry_run=True,
@@ -2106,6 +2251,95 @@ def GenTests(api):
           "shard_count": 2,
           "shard_index": 0,
       },
+  )
+
+  def _coverage_stdout_test(name, stdout_text, *extra_checks):
+    return test(
+        name,
+        api.buildbucket.simulated_collect_output(
+            [b1, b2, b3, b4],
+            step_name="schedule and wait for shards.collect shard builds",
+        ),
+        api.step_data(
+            "schedule and wait for shards.merge coverage shards",
+            stdout=api.raw_io.output_text(stdout_text),
+        ),
+        *extra_checks,
+        api.post_process(post_process.DropExpectation),
+        cq=True,
+        dry_run=True,
+        builder="fw-ec-cq",
+        input_properties={
+            "firmware_location": common_pb2.PLATFORM_ZEPHYR,
+            "code_coverage": True,
+            "chromiumos_sdk_pin_file": sdk_pin_path,
+            "shard_count": 2,
+            "shard_index": 0,
+        },
+    )
+
+  # Regression tests for b/501071705: Zephyr merge_shards prints tar/lcov log
+  # lines to stdout before the trailing indented JSON block, and unexpected
+  # stdout or malformed JSON schemas must fail closed without crashing.
+  yield _coverage_stdout_test(
+      "dynamic-shard-fanout-leading-logs",
+      mock_zephyr_coverage_stdout,
+      api.post_check(
+          post_process.PropertyEquals,
+          "coverage_summary",
+          expected_coverage_summary,
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          expected_coverage_summary_re,
+      ),
+  )
+
+  yield _coverage_stdout_test(
+      "dynamic-shard-fanout-non-json-coverage-stdout",
+      "tar xvjf coverage.tbz2\nlcov done\n",
+      api.post_check(
+          post_process.DoesNotRun,
+          "schedule and wait for shards.output coverage summary",
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          r"^All 2 shards succeeded\.$",
+      ),
+  )
+
+  yield _coverage_stdout_test(
+      "dynamic-shard-fanout-invalid-coverage-json",
+      "INFO: merge log\n{not valid json}\n",
+      api.post_check(
+          post_process.DoesNotRun,
+          "schedule and wait for shards.output coverage summary",
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          r"^All 2 shards succeeded\.$",
+      ),
+  )
+
+  yield _coverage_stdout_test(
+      "dynamic-shard-fanout-malformed-coverage-schema",
+      json.dumps({
+          "metrics": {
+              "value": ["not-a-dict", {
+                  "name": ["unhashable"]
+              }, {
+                  "name": ""
+              }]
+          }
+      }) + "\n",
+      api.post_check(
+          post_process.DoesNotRun,
+          "schedule and wait for shards.output coverage summary",
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          r"^All 2 shards succeeded\.$",
+      ),
   )
 
   yield test(
@@ -2132,6 +2366,10 @@ def GenTests(api):
               '"key": "hide-in-gerrit"',
               '"value": "true"',
           ],
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          r"^All 2 shards succeeded\.$",
       ),
       api.post_process(post_process.DropExpectation),
       cq=True,

@@ -7,7 +7,7 @@
     "cmd": [],
     "name": "schedule and wait for shards",
     "~followup_annotations": [
-      "@@@STEP_TEXT@All shards succeeded.@@@"
+      "@@@STEP_TEXT@Line coverage: 84.5% (12345/15000)@@@"
     ]
   },
   {
@@ -4668,7 +4668,18 @@
     },
     "name": "schedule and wait for shards.merge coverage shards",
     "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@1@@@"
+      "@@@STEP_NEST_LEVEL@1@@@",
+      "@@@STEP_LOG_LINE@raw_io.output_text@{\"metrics\": {\"value\": [{\"name\": \"ALL_FILTERED\", \"coveragePercent\": 86.2, \"coveredLines\": 10000, \"totalLines\": 11600}, {\"name\": \"ALL_MERGED\", \"coveragePercent\": 84.5, \"coveredLines\": 12345, \"totalLines\": 15000}]}}@@@",
+      "@@@STEP_LOG_END@raw_io.output_text@@@"
+    ]
+  },
+  {
+    "cmd": [],
+    "name": "schedule and wait for shards.output coverage summary",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@1@@@",
+      "@@@STEP_TEXT@Line coverage: 84.5% (12345/15000)@@@",
+      "@@@SET_BUILD_PROPERTY@coverage_summary@{\"ALL_FILTERED\": {\"coverage_percent\": 86.2, \"covered_lines\": 10000, \"total_lines\": 11600}, \"ALL_MERGED\": {\"coverage_percent\": 84.5, \"covered_lines\": 12345, \"total_lines\": 15000}}@@@"
     ]
   },
   {
@@ -5494,6 +5505,14 @@
   },
   {
     "cmd": [],
+    "name": "schedule and wait for shards.output got_revision",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@1@@@",
+      "@@@SET_BUILD_PROPERTY@got_revision@\"snapshot-HEAD-SHA\"@@@"
+    ]
+  },
+  {
+    "cmd": [],
     "name": "schedule and wait for shards.finalize metadata",
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@1@@@"
@@ -5730,6 +5749,7 @@
     "name": "set mutable output properties"
   },
   {
-    "name": "$result"
+    "name": "$result",
+    "summaryMarkdown": "All 2 shards succeeded.\n\nLine coverage: 84.5% (12345/15000)"
   }
 ]
