@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from google.protobuf import json_format
 from google.protobuf.json_format import MessageToDict
 from google.protobuf import struct_pb2
+from google.protobuf import timestamp_pb2
 
 import PB.chromiumos.common as common_pb2
 from PB.go.chromium.org.luci.buildbucket.proto import build as build_pb2
@@ -32,7 +33,7 @@ from PB.go.chromium.org.luci.lucictx import sections as sections_pb2
 from PB.recipe_engine import result as result_pb2
 from PB.chromite.api.firmware import BuildAllFirmwareRequest, FirmwareTarget
 from PB.chromite.api.firmware import FirmwareArtifactInfo
-from PB.chromite.api.firmware import TestAllFirmwareRequest
+from PB.chromite.api.firmware import TestAllFirmwareRequest, TestAllFirmwareResponse
 from PB.chromiumos.builder_config import BuilderConfig, BuilderConfigs
 from PB.chromiumos.build_report import BuildReport
 from PB.recipes.chromeos.build_firmware import BuildFirmwareProperties
@@ -57,6 +58,7 @@ DEPS = [
     'recipe_engine/resultdb',
     'recipe_engine/step',
     'recipe_engine/time',
+    'analysis_service',
     'build_menu',
     'build_reporting',
     'cros_artifacts',
@@ -559,6 +561,26 @@ def RunSteps(api, properties):
               step_prop = api.easy.set_properties_step(
                   'output coverage summary', coverage_summary=coverage_summary)
               step_prop.presentation.step_text = coverage_line
+
+              with api.failures.ignore_exceptions():
+                req = TestAllFirmwareRequest(
+                    firmware_location=location,
+                    code_coverage=True,
+                )
+                resp = TestAllFirmwareResponse()
+                for name, entry in coverage_summary.items():
+                  metric = resp.metrics.value.add()
+                  metric.name = name
+                  metric.coverage_percent = float(entry['coverage_percent'])
+                  metric.covered_lines = int(entry['covered_lines'])
+                  metric.total_lines = int(entry['total_lines'])
+                if api.analysis_service.can_publish_event(req, resp):
+                  req_time = timestamp_pb2.Timestamp()
+                  req_time.FromDatetime(api.time.utcnow())
+                  resp_time = timestamp_pb2.Timestamp()
+                  resp_time.FromDatetime(api.time.utcnow())
+                  api.analysis_service.publish_event(req, resp, req_time,
+                                                     resp_time, step_result)
 
             api.build_menu.upload_artifacts(
                 config=config,
@@ -2168,6 +2190,10 @@ def GenTests(api):
           post_process.SummaryMarkdownRE,
           expected_coverage_summary_re,
       ),
+      api.post_check(
+          post_process.MustRun,
+          "schedule and wait for shards.publish event.publish message",
+      ),
       cq=True,
       dry_run=True,
       builder="fw-ec-cq",
@@ -2239,6 +2265,10 @@ def GenTests(api):
       api.post_check(
           post_process.SummaryMarkdownRE,
           expected_coverage_summary_re,
+      ),
+      api.post_check(
+          post_process.MustRun,
+          "schedule and wait for shards.publish event.publish message",
       ),
       api.post_process(post_process.DropExpectation),
       cq=True,
