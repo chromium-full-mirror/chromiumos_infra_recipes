@@ -82,4 +82,8 @@ message BuildFirmwareProperties {
 
   // Toolchain to pass as --toolchain to firmware_builder.py test.
   string toolchain = 18;
+
+  // The builder name to use when scheduling shards. Defaults to
+  // removing '-orchestrator' or using the current builder name.
+  string shard_builder_name = 19;
 }

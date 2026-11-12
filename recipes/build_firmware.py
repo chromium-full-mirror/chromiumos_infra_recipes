@@ -385,6 +385,15 @@ def RunSteps(api, properties):
             api.src_state.gitiles_commit
             if api.src_state.gitiles_commit.ref else None)
 
+        child_builder = properties.shard_builder_name
+        if not child_builder:
+          if builder.endswith('-orchestrator'):
+            child_builder = builder[:-len('-orchestrator')]
+            if bucket == 'cq' and not child_builder.endswith('-cq'):
+              child_builder = f'{child_builder}-cq'
+          else:
+            child_builder = builder
+
         for i in range(1, shard_count + 1):
           props = dict(api.cv.props_for_child_build)
           props.update(api.cros_infra_config.props_for_child_build)
@@ -396,12 +405,12 @@ def RunSteps(api, properties):
           props.pop('gitiles_commit', None)
 
           props['shard_index'] = i
-
           props['shard_count'] = shard_count
+          props.pop('shard_builder_name', None)
           requests.append(
               api.buildbucket.schedule_request(
                   bucket=bucket,
-                  builder=builder,
+                  builder=child_builder,
                   properties=props,
                   gerrit_changes=api.buildbucket.build.input.gerrit_changes,
                   gitiles_commit=gitiles_commit,
@@ -2027,6 +2036,95 @@ def GenTests(api):
           "chromiumos_sdk_pin_file": sdk_pin_path,
           "shard_count": 2,
           "shard_index": 0,
+      },
+  )
+
+  def make_cq_builder_config(name):
+    return json_format.Parse(
+        f"""{{
+  "builderConfigs": [
+    {{
+      "id": {{
+        "name": "{name}",
+        "type": "CQ",
+        "bucket": "cq"
+      }},
+      "general": {{
+        "firmwareLocation": "PLATFORM_ZEPHYR"
+      }},
+      "build": {{
+        "applyGerritChanges": true
+      }}
+    }}
+  ]
+}}""", BuilderConfigs())
+
+  yield test(
+      "dynamic-shard-orchestrator",
+      api.cros_infra_config.override_builder_configs_test_data(
+          make_cq_builder_config("firmware-zephyr-cov-orchestrator"),
+          step_name=("schedule and wait for shards."
+                     "configure builder.cros_infra_config"),
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "configure builder.cros_infra_config.gitiles-fetch-ref",
+      ),
+      api.buildbucket.simulated_collect_output(
+          [b1, b2, b3, b4],
+          step_name="schedule and wait for shards.collect shard builds",
+      ),
+      api.post_check(
+          post_process.LogContains,
+          "schedule and wait for shards.buildbucket.schedule",
+          "request",
+          ['"builder": "firmware-zephyr-cov-cq"'],
+      ),
+      api.post_process(post_process.DropExpectation),
+      cq=True,
+      dry_run=True,
+      builder="firmware-zephyr-cov-orchestrator",
+      input_properties={
+          "firmware_location": 2,
+          "code_coverage": True,
+          "chromiumos_sdk_pin_file": sdk_pin_path,
+          "shard_count": 2,
+          "shard_index": 0,
+      },
+  )
+
+  yield test(
+      "dynamic-shard-custom-builder-name",
+      api.cros_infra_config.override_builder_configs_test_data(
+          make_cq_builder_config("custom-orchestrator"),
+          step_name=("schedule and wait for shards."
+                     "configure builder.cros_infra_config"),
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "configure builder.cros_infra_config.gitiles-fetch-ref",
+      ),
+      api.buildbucket.simulated_collect_output(
+          [b1, b2, b3, b4],
+          step_name="schedule and wait for shards.collect shard builds",
+      ),
+      api.post_check(
+          post_process.LogContains,
+          "schedule and wait for shards.buildbucket.schedule",
+          "request",
+          ['"builder": "custom-worker-cq"'],
+      ),
+      api.post_process(post_process.DropExpectation),
+      cq=True,
+      dry_run=True,
+      builder="custom-orchestrator",
+      input_properties={
+          "firmware_location": 2,
+          "code_coverage": False,
+          "chromiumos_sdk_pin_file": sdk_pin_path,
+          "shard_count": 2,
+          "shard_index": 0,
+          "shard_builder_name": "custom-worker-cq",
       },
   )
 
