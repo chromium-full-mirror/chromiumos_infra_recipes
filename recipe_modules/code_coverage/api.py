@@ -90,26 +90,35 @@ class CodeCoverageApi(recipe_api.RecipeApi):
     return self.m.path.start_dir / 'code_coverage'
 
   def upload_firmware_lcov(
-      self, tarfile, step_name='upload code coverage data (firmware lcov)'):
+      self, tarfile, gs_artifact_bucket, gs_artifact_path,
+      step_name='upload code coverage data (firmware lcov)'):
     """Uploads firmware lcov code coverage.
 
       Args:
         tarfile (Path): path to tarfile.
+        gs_artifact_bucket (str): artifact bucket (eg. chromeos-image-archive).
+        gs_artifact_path (str): artifact bucket path (eg. builderName/version-builderID).
         step_name (str): name for the step.
     """
-    # Only the incremental upload is left, and it only runs for CQ builds.
-    if not (self._cq_builder or self.m.cv.active):
-      return
-
-    self.process_coverage_data(
-        tarfile,
-        'LCOV',
-        step_name=step_name,
-        # Filtering only works for llvm json files.
-        incremental_settings=CoverageFileSettings(True, False),
-        # No absolute_cs_settings: the Bifrost ingress used by the absolute
-        # coverage uploader was turned down (b/564309761).
-    )
+    if self._cq_builder or self.m.cv.active:
+      self.process_coverage_data(
+          tarfile,
+          'LCOV',
+          step_name=step_name,
+          # Filtering only works for llvm json files.
+          incremental_settings=CoverageFileSettings(True, False),
+      )
+    else:
+      # Absolute coverage for postsubmit routes through the coverage merger.
+      self.process_coverage_data(
+          tarfile,
+          'LCOV',
+          merger_flow_enabled=True,
+          gs_artifact_bucket=gs_artifact_bucket,
+          gs_artifact_path=gs_artifact_path,
+          step_name=step_name,
+          absolute_cs_settings=CoverageFileSettings(True, True),
+      )
 
   def upload_code_coverage(self, tarfile, coverage_type, gs_artifact_bucket,
                            gs_artifact_path,

@@ -25,7 +25,11 @@ def RunSteps(api):
     api.build_menu.bootstrap_sysroot()
     api.build_menu.install_packages()
     api.build_menu.build_and_test_images()
-    api.code_coverage.upload_firmware_lcov('[START_DIR]/coverage.tbz2')
+    api.code_coverage.upload_firmware_lcov(
+        '[START_DIR]/coverage.tbz2',
+        gs_artifact_bucket='chromeos-image-archive',
+        gs_artifact_path='firmware-zephyr-cov-postsubmit/R159-16877.0.0',
+    )
 
 
 def GenTests(api):
@@ -62,10 +66,44 @@ def GenTests(api):
       cq=True,
   )
 
+  def check_merger_props(check, steps):
+    step = steps[
+        'upload code coverage data (firmware lcov).Set merger properties']
+    abs_cov = step.output_properties['merger_absolute_coverage']
+    check(len(abs_cov) == 1)
+    check(abs_cov[0]['CovType'] == 'LCOV')
+    check(abs_cov[0]['CovPaths'] == [
+        'gs://chromeos-image-archive/firmware-zephyr-cov-postsubmit/'
+        'R159-16877.0.0/coverage/abcd1234/.json'
+    ])
+
   yield api.build_menu.test(
-      'non-cq-uploads-nothing',
-      api.post_check(post_process.DoesNotRun,
-                     'upload code coverage data (firmware lcov)'),
+      'non-cq-uploads-to-merger',
+      api.post_check(
+          post_process.MustRun,
+          'upload code coverage data (firmware lcov).upload absolute coverage to Code Search'
+      ),
+      api.post_check(
+          post_process.MustRun,
+          'upload code coverage data (firmware lcov).upload absolute coverage to Code Search.writing cleaned coverage file'
+      ),
+      api.post_check(
+          post_process.StepCommandContains,
+          'upload code coverage data (firmware lcov).upload absolute coverage to Code Search.writing cleaned coverage file',
+          ['--to_absolute_path', 'True'],
+      ),
+      api.post_check(
+          post_process.MustRun,
+          'upload code coverage data (firmware lcov).Set merger properties'),
+      api.post_check(check_merger_props),
+      api.post_check(
+          post_process.DoesNotRun,
+          'upload code coverage data (firmware lcov).upload incremental coverage to gerrit'
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          'upload code coverage data (firmware lcov).upload absolute coverage to chromium coverage'
+      ),
       cq=False,
       input_properties={
           '$chromeos/cros_relevance': {

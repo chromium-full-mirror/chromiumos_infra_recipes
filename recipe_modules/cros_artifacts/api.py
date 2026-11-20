@@ -1073,7 +1073,9 @@ class CrosArtifactsApi(recipe_api.RecipeApi):
         # TODO(b/193131170): Switch to using updated ArtifactInfo fields.
         for fname in files_by_artifact.get('FIRMWARE_LCOV', []):
           with self.m.failures.ignore_exceptions():
-            self.m.code_coverage.upload_firmware_lcov(outpath / fname)
+            self.m.code_coverage.upload_firmware_lcov(
+                outpath / fname, gs_artifact_bucket=gs_bucket,
+                gs_artifact_path=gs_path)
 
         cov_files = {}
         cov_files['LLVM'] = files_by_artifact.get('CODE_COVERAGE_LLVM_JSON', [])

@@ -7422,6 +7422,273 @@
   },
   {
     "cmd": [],
+    "name": "upload code coverage data (firmware lcov)"
+  },
+  {
+    "cmd": [],
+    "name": "upload code coverage data (firmware lcov).ensure binaries",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@1@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "cipd",
+      "ensure",
+      "-root",
+      "[START_DIR]/code_coverage",
+      "-ensure-file",
+      "experimental/chromiumos/infra/code_coverage/manual/incremental_code_coverage incremental_code_coverage:cl600915087",
+      "-max-threads",
+      "0",
+      "-json-output",
+      "/path/to/tmp/json"
+    ],
+    "cwd": "[CLEANUP]/chromiumos_workspace",
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "chromeos:postsubmit"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "upload code coverage data (firmware lcov).ensure binaries.ensure_installed",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@2@@@",
+      "@@@STEP_LOG_LINE@json.output@{@@@",
+      "@@@STEP_LOG_LINE@json.output@  \"result\": {@@@",
+      "@@@STEP_LOG_LINE@json.output@    \"\": [@@@",
+      "@@@STEP_LOG_LINE@json.output@      {@@@",
+      "@@@STEP_LOG_LINE@json.output@        \"instance_id\": \"resolved-instance_id-of-incremental_code\",@@@",
+      "@@@STEP_LOG_LINE@json.output@        \"package\": \"experimental/chromiumos/infra/code_coverage/manual/incremental_code_coverage\"@@@",
+      "@@@STEP_LOG_LINE@json.output@      }@@@",
+      "@@@STEP_LOG_LINE@json.output@    ]@@@",
+      "@@@STEP_LOG_LINE@json.output@  }@@@",
+      "@@@STEP_LOG_LINE@json.output@}@@@",
+      "@@@STEP_LOG_END@json.output@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "vpython3",
+      "-u",
+      "RECIPE_MODULE[recipe_engine::archive]/resources/extract.py",
+      "--json-input",
+      "{\"archive_file\": \"[START_DIR]/coverage.tbz2\", \"include_files\": [], \"output\": \"[CLEANUP]/ccov-upload_tmp_1/out\", \"safe_mode\": true}",
+      "--json-output",
+      "/path/to/tmp/json"
+    ],
+    "cwd": "[CLEANUP]/ccov-upload_tmp_1",
+    "luci_context": {
+      "realm": {
+        "name": "chromeos:postsubmit"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "upload code coverage data (firmware lcov).untar coverage.tbz2",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@1@@@",
+      "@@@STEP_TEXT@<br/>extracted 1337 files - 50159.75 MB@@@",
+      "@@@STEP_LOG_LINE@json.output@{@@@",
+      "@@@STEP_LOG_LINE@json.output@  \"extracted\": {@@@",
+      "@@@STEP_LOG_LINE@json.output@    \"bytes\": 50159747054,@@@",
+      "@@@STEP_LOG_LINE@json.output@    \"filecount\": 1337@@@",
+      "@@@STEP_LOG_LINE@json.output@  }@@@",
+      "@@@STEP_LOG_LINE@json.output@}@@@",
+      "@@@STEP_LOG_END@json.output@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "vpython3",
+      "-u",
+      "RECIPE_MODULE[recipe_engine::file]/resources/fileutil.py",
+      "--json-output",
+      "/path/to/tmp/json",
+      "listdir",
+      "[CLEANUP]/ccov-upload_tmp_1/out"
+    ],
+    "cwd": "[CLEANUP]/ccov-upload_tmp_1",
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "chromeos:postsubmit"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "upload code coverage data (firmware lcov).listdir",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@1@@@",
+      "@@@STEP_LOG_LINE@listdir@[CLEANUP]/ccov-upload_tmp_1/out/coverage.json@@@",
+      "@@@STEP_LOG_END@listdir@@@"
+    ]
+  },
+  {
+    "cmd": [],
+    "name": "upload code coverage data (firmware lcov).upload absolute coverage to Code Search",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@1@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "vpython3",
+      "RECIPE_MODULE[chromeos::code_coverage]/resources/clean_coverage_file.py",
+      "--coverage-file",
+      "[CLEANUP]/ccov-upload_tmp_1/out/coverage.json",
+      "--constants-file",
+      "RECIPE_MODULE[chromeos::code_coverage]/resources/path_mapping.json",
+      "--output-file",
+      "[CLEANUP]/cleaned-coverage_tmp_1/cleaned.file",
+      "--to_absolute_path",
+      "True"
+    ],
+    "cwd": "[CLEANUP]/ccov-upload_tmp_1",
+    "luci_context": {
+      "realm": {
+        "name": "chromeos:postsubmit"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "upload code coverage data (firmware lcov).upload absolute coverage to Code Search.writing cleaned coverage file",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@2@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "vpython3",
+      "-u",
+      "RECIPE_MODULE[recipe_engine::file]/resources/fileutil.py",
+      "--json-output",
+      "/path/to/tmp/json",
+      "copy",
+      "[CLEANUP]/cleaned-coverage_tmp_1/cleaned.file",
+      "/path/to/tmp/"
+    ],
+    "cwd": "[CLEANUP]/ccov-upload_tmp_1",
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "chromeos:postsubmit"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "upload code coverage data (firmware lcov).upload absolute coverage to Code Search.read cleaned.file",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@2@@@",
+      "@@@STEP_LOG_END@cleaned.file@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "[START_DIR]/cipd/support/gitiles-fetch-ref"
+    ],
+    "cwd": "[CLEANUP]/ccov-upload_tmp_1",
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "chromeos:postsubmit"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "upload code coverage data (firmware lcov).upload absolute coverage to Code Search.gitiles-fetch-ref",
+    "stdin": "{\"branch\": {\"branch\": \"main\", \"host\": \"chrome-internal\", \"project\": \"chromeos/superproject\"}}",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@2@@@",
+      "@@@STEP_LOG_LINE@json.output@{@@@",
+      "@@@STEP_LOG_LINE@json.output@  \"branch\": {@@@",
+      "@@@STEP_LOG_LINE@json.output@    \"revision\": \"abcd1234\"@@@",
+      "@@@STEP_LOG_LINE@json.output@  }@@@",
+      "@@@STEP_LOG_LINE@json.output@}@@@",
+      "@@@STEP_LOG_END@json.output@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "python3",
+      "-u",
+      "RECIPE_MODULE[depot_tools::gsutil]/resources/gsutil_smart_retry.py",
+      "--",
+      "RECIPE_REPO[depot_tools]/gsutil.py",
+      "----",
+      "cp",
+      "[CLEANUP]/cleaned-coverage_tmp_1/cleaned.file",
+      "gs://chromeos-image-archive/firmware-zephyr-cov-postsubmit/R159-16877.0.0/coverage/abcd1234/.json"
+    ],
+    "cwd": "[CLEANUP]/ccov-upload_tmp_1",
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "chromeos:postsubmit"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "upload code coverage data (firmware lcov).upload absolute coverage to Code Search.gsutil upload",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@2@@@",
+      "@@@STEP_LINK@gsutil.upload@https://storage.cloud.google.com/chromeos-image-archive/firmware-zephyr-cov-postsubmit/R159-16877.0.0/coverage/abcd1234/.json@@@",
+      "@@@STEP_LINK@uploaded report@https://storage.cloud.google.com/chromeos-image-archive/firmware-zephyr-cov-postsubmit/R159-16877.0.0/coverage/abcd1234/.json/index.html@@@",
+      "@@@SET_BUILD_PROPERTY@gsutil_urls@{\"upload code coverage data (firmware lcov)|upload absolute coverage to Code Search|gsutil upload\": \"gs://chromeos-image-archive/firmware-zephyr-cov-postsubmit/R159-16877.0.0/coverage/abcd1234/.json\", \"upload sources metadata|gsutil upload\": \"gs://chromeos-image-archive/amd64-generic-snapshot/R99-1234.56.0-101-8945511751514863184/metadata/sources.jsonpb\"}@@@"
+    ]
+  },
+  {
+    "cmd": [],
+    "name": "upload code coverage data (firmware lcov).Set merger properties",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@1@@@",
+      "@@@STEP_LOG_LINE@merger_incremental_coverage@[]@@@",
+      "@@@STEP_LOG_END@merger_incremental_coverage@@@",
+      "@@@STEP_LOG_LINE@merger_absolute_coverage@[{'CovPaths': ['gs://chromeos-image-archive/firmware-zephyr-cov-postsubmit/R159-16877.0.0/coverage/abcd1234/.json'], 'Host': 'chrome-internal', 'Project': 'chromeos/superproject', 'Ref': 'refs/heads/main', 'CovType': 'LCOV', 'CommitID': 'abcd1234'}]@@@",
+      "@@@STEP_LOG_END@merger_absolute_coverage@@@",
+      "@@@SET_BUILD_PROPERTY@merger_absolute_coverage@[{\"CommitID\": \"abcd1234\", \"CovPaths\": [\"gs://chromeos-image-archive/firmware-zephyr-cov-postsubmit/R159-16877.0.0/coverage/abcd1234/.json\"], \"CovType\": \"LCOV\", \"Host\": \"chrome-internal\", \"Project\": \"chromeos/superproject\", \"Ref\": \"refs/heads/main\"}]@@@",
+      "@@@SET_BUILD_PROPERTY@merger_incremental_coverage@[]@@@"
+    ]
+  },
+  {
+    "cmd": [],
     "name": "finalize metadata"
   },
   {
