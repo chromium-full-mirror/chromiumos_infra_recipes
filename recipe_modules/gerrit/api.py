@@ -795,6 +795,60 @@ class GerritApi(RecipeApi):
           test_output_data=self.m.json.dumps({'labels': str_labels}),
       )
 
+  def set_review_remote(
+      self,
+      gerrit_change: GerritChange,
+      labels: Optional[Dict[Label, int]] = None,
+      message: Optional[str] = None,
+      notify: Optional[str] = None,
+      tag: Optional[str] = None,
+      ignore_automatic_attention_set_rules: Optional[bool] = None,
+  ) -> str:
+    """Set labels and/or a review message on a Gerrit change in a single review.
+
+    Args:
+      gerrit_change: The change of interest.
+      labels: Optional mapping from label to value.
+      message: Optional top-level review message to attach to the change log.
+      notify: Optional Gerrit notify handling ('NONE', 'OWNER',
+        'OWNER_REVIEWERS', or 'ALL').
+      tag: Optional tag to apply to the review message and votes.
+      ignore_automatic_attention_set_rules: Optional flag to prevent Gerrit
+        from automatically updating the attention set.
+
+    Returns:
+      The POST response from Gerrit.
+    """
+    payload: Dict[str, Any] = {}
+    str_labels: Dict[str, int] = {}
+    if labels:
+      str_labels = {label.key: value for label, value in labels.items()}
+      payload['labels'] = str_labels
+    if message is not None:
+      payload['message'] = message
+    if notify is not None:
+      payload['notify'] = notify
+    if tag is not None:
+      payload['tag'] = tag
+    if ignore_automatic_attention_set_rules is not None:
+      payload['ignore_automatic_attention_set_rules'] = (
+          ignore_automatic_attention_set_rules)
+
+    with self.m.step.nest(f'set review on CL {gerrit_change.change}',
+                          status='last') as pres:
+      if str_labels:
+        pres.logs['labels'] = self.m.json.dumps(str_labels)
+      if message is not None:
+        pres.logs['message'] = message
+      pres.links['gerrit change'] = self.parse_gerrit_change_url(gerrit_change)
+      test_output = (
+          self.m.json.dumps({'labels': str_labels}) if str_labels else '{}')
+      return self._do_post(
+          f'https://{gerrit_change.host}/changes/{gerrit_change.change}/revisions/current/review',
+          payload,
+          test_output_data=test_output,
+      )
+
   def create_flow_remote(self, gerrit_change: GerritChange, flow: Flow) -> str:
     """Create a flow on the given Gerrit change.
 
