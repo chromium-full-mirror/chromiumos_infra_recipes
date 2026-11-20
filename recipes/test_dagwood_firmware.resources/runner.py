@@ -30,6 +30,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 EC_BUG_COMPONENT_ID = 167114
+DEFAULT_BUILDER_NAME = "ec-dagwood-nightly"
+DAGWOOD_SERIAL_RE = re.compile(r"^\s*(?:dagwood-)?([0-9A-Fa-f]{24})\s*$")
 MANIFEST_HOST = "chromium.googlesource.com"
 MANIFEST_PROJECT = "chromiumos/manifest"
 MANIFEST_SNAPSHOT_REF = "refs/heads/snapshot"
@@ -75,6 +77,11 @@ def parse_args():
       "--manifest-commit",
       default="",
       help="Optional chromiumos/manifest commit SHA or ref to sync to",
+  )
+  parser.add_argument(
+      "--builder-name",
+      default=DEFAULT_BUILDER_NAME,
+      help="LUCI Buildbucket builder name for ResultDB tags",
   )
 
   # --output-json is automatically populated by the recipe engine.
@@ -159,9 +166,30 @@ def get_docker_ssl_context():
   return None
 
 
-def construct_test_cmd(args, repo_revisions=None):
+def resolve_board_id():
+  """Extracts the required 24-hex Dagwood USB serial from SKYLAB_DUT_ID."""
+  dut_id = os.environ.get("SKYLAB_DUT_ID", "")
+  m = DAGWOOD_SERIAL_RE.match(dut_id)
+  if not m:
+    raise ValueError("SKYLAB_DUT_ID must be '<24-hex-serial>' or "
+                     f"'dagwood-<24-hex-serial>', got {dut_id!r}")
+  return m.group(1).upper()
+
+
+def resolve_workspace_host_dir(board_id):
+  """Returns an isolated per-bot host workspace path on multi-board Satlabs."""
+  bot_id = os.environ.get("SWARMING_BOT_ID", "").strip()
+  if bot_id.startswith("crossk-"):
+    bot_id = bot_id[len("crossk-"):]
+  safe_bot = re.sub(r"[^A-Za-z0-9_.-]+", "_", bot_id).strip("._-")
+  if safe_bot:
+    return f"/usr/local/ec-workspaces/{safe_bot}"
+  return f"/usr/local/ec-workspaces/dagwood-{board_id}"
+
+
+def construct_test_cmd(args, board_id, repo_revisions=None):
   # Build the dagwood helper script command line.
-  cmd_parts = ["./dagwood"]
+  cmd_parts = ["./dagwood", "--board-id", board_id]
   platforms = args.platform if args.platform else ["realtek/rts5912"]
   for p in platforms:
     cmd_parts.extend(["-p", p])
@@ -189,8 +217,9 @@ def construct_test_cmd(args, repo_revisions=None):
     steps.append(" ".join(sync_cmds))
 
   if not args.skip_dagwood_firmware_update:
-    steps.append("cd /workspace/src/platform/dagwood && "
-                 "./build_from_chroot.py -f --flasher dfu")
+    steps.append(
+        "cd /workspace/src/platform/dagwood && "
+        f"./build_from_chroot.py -f --flasher dfu --board-id {board_id}")
 
   # dagwood helper script must be run from the EC directory.
   steps.append(f"cd /workspace/src/platform/ec && {' '.join(cmd_parts)}")
@@ -198,21 +227,26 @@ def construct_test_cmd(args, repo_revisions=None):
   return " && ".join(steps)
 
 
-def run_docker_container(args, ctx, repo_revisions=None):
+def run_docker_container(args, ctx, board_id, repo_revisions=None):
   conn = http.client.HTTPSConnection(args.host, args.port, context=ctx)
 
-  # Connect the satlab persistent storage to the container's working directory,
-  # bind-mount /dev so USB and ttyACM device nodes remain accessible, and mount
-  # /run/udev (with HostConfig.NetworkMode="host") so libusb/libudev receives
-  # kernel/udev netlink hotplug events when Dagwood re-enumerates across DFU
-  # firmware updates.
+  # Isolate each Swarming bot's persistent workspace under
+  # /usr/local/ec-workspaces/<dut_name> so concurrent builders on a multi-board
+  # Satlab do not race on git checkouts or twister-out, share /dev/shm so
+  # concurrent containers coordinate DFU mode switches via
+  # /dev/shm/dagwood-dfu.lock, bind-mount /dev so USB and ttyACM device nodes
+  # remain accessible, and mount /run/udev (with HostConfig.NetworkMode="host")
+  # so libusb/libudev receives kernel/udev netlink hotplug events when Dagwood
+  # re-enumerates across DFU firmware updates.
+  workspace_dir = resolve_workspace_host_dir(board_id)
   binds = [
-      "/usr/local/ec-workspace:/workspace",
+      f"{workspace_dir}:/workspace",
       "/dev:/dev",
+      "/dev/shm:/dev/shm",
       "/run/udev:/run/udev:ro",
   ]
 
-  shell_cmd = construct_test_cmd(args, repo_revisions=repo_revisions)
+  shell_cmd = construct_test_cmd(args, board_id, repo_revisions=repo_revisions)
   container_cmd = ["bash", "-c", shell_cmd]
   if not args.skip_update and not repo_revisions:
     container_cmd.insert(0, "--update")
@@ -313,7 +347,11 @@ def run_docker_container(args, ctx, repo_revisions=None):
   return cid, exit_code, twister_bytes
 
 
-def report_results_to_resultdb(twister_bytes, start_time=None):
+def report_results_to_resultdb(
+    twister_bytes,
+    start_time=None,
+    builder_name=DEFAULT_BUILDER_NAME,
+):
   if not twister_bytes:
     print("[*] No twister data to report to ResultDB.")
     return {"passed": 0, "failed": 0, "skipped": 0, "total": 0}
@@ -369,13 +407,22 @@ def report_results_to_resultdb(twister_bytes, start_time=None):
 
   for suite in twister_data.get("testsuites", []):
     suite_name = suite.get("name", "unknown")
+    suite_status = str(suite.get("status") or "").lower()
     # Most platform names include "/", replace with "." which is safe
     # to use with ResultDB.
     platform = suite.get("platform", "aic")
     safe_platform = platform.replace("/", ".")
     for tc in suite.get("testcases", []):
       tc_name = tc.get("identifier", tc.get("name", "test"))
-      st = tc.get("status", "failed").lower()
+      raw_status = tc.get("status")
+      st = str(raw_status).lower() if raw_status is not None else "none"
+      if st == "none" and suite_status == "passed":
+        # When SRAM-loaded EC images start printing before the Dagwood UART
+        # mux flips back to the console port, Twister records the dynamic PASS
+        # testcases while leaving ELF-pre-scanned ztest entries at status
+        # None/"None" inside a passed testsuite. Skip those unpopulated
+        # duplicate entries so they are not reported as false failures.
+        continue
       if st == "passed":
         rdb_status = "PASS"
         expected = True
@@ -429,11 +476,11 @@ def report_results_to_resultdb(twister_bytes, start_time=None):
           },
           {
               "key": "job_name",
-              "value": "ec-dagwood-nightly"
+              "value": builder_name
           },
           {
               "key": "buildbucket_builder",
-              "value": "ec-dagwood-nightly"
+              "value": builder_name
           },
           {
               "key": "image",
@@ -542,11 +589,17 @@ def main():
         args.manifest_commit or MANIFEST_SNAPSHOT_REF)
 
   if ctx:
+    board_id = resolve_board_id()
+    print(f"[*] Target Dagwood board ID: {board_id}")
     start_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     _cid, exit_code, twister_bytes = run_docker_container(
-        args, ctx, repo_revisions=repo_revisions)
+        args, ctx, board_id, repo_revisions=repo_revisions)
     if twister_bytes:
-      stats = report_results_to_resultdb(twister_bytes, start_time=start_time)
+      stats = report_results_to_resultdb(
+          twister_bytes,
+          start_time=start_time,
+          builder_name=args.builder_name,
+      )
       if stats.get("failed", 0) > 0 and exit_code == 0:
         exit_code = 1
   else:

@@ -40,20 +40,27 @@ Satlab host's Docker daemon (`192.168.231.1:2376`).
     `https://192.168.231.1:2376`. (When TLS certificates are absent, such as in
     local simulation tests, `runner.py` simulates a passing run.)
 2.  **Container Creation & Hardware Forwarding**:
-    `runner.py` creates a privileged `ec-builder:latest` container
-    (`POST /containers/create`) with the following bind mounts:
-    *   `/usr/local/ec-workspace:/workspace`: Persistent host workspace storing
-        the git checkouts (`src/platform/ec`, `src/platform/dagwood`,
+    `runner.py` extracts the required 24-hex Dagwood serial number from
+    `SKYLAB_DUT_ID` (e.g. `dagwood-<24_HEX_SERIAL>`) and creates a privileged
+    `ec-builder:latest` container (`POST /containers/create`) with the following
+    bind mounts:
+    *   `/usr/local/ec-workspaces/<dut_name>:/workspace` (derived from
+        `SWARMING_BOT_ID`, falling back to
+        `/usr/local/ec-workspaces/dagwood-<24_HEX_SERIAL>:/workspace`): Isolated
+        per-bot persistent host workspace storing
+        git checkouts (`src/platform/ec`, `src/platform/dagwood`,
         `src/third_party/zephyrproject`, etc.), Python `.venv`, Coreboot SDK
-        toolchain cache (`.cache/coreboot-sdk`), and build/test outputs.
+        toolchain cache (`.cache/coreboot-sdk`), and `twister-out/` outputs so
+        concurrent builders on a multi-board Satlab do not collide.
         > **Note:** On ChromeOS/Satlab, `/usr/local` (backed by
         > `/mnt/stateful_partition/dev_image`) is mounted with `exec`
         > permissions. Avoid placing the workspace directly under
         > `/mnt/stateful_partition/...`, which is mounted `noexec` and prevents
         > executing `./dagwood`, `.venv` binaries, and toolchain compilers.
-    *   `/dev:/dev` and `/run/udev:/run/udev:ro` (with `NetworkMode: "host"`):
-        Makes all host device nodes (including `/dev/bus/usb/*` and
-        `/dev/ttyACM*`) and `udev` netlink hotplug events visible inside the
+    *   `/dev:/dev`, `/dev/shm:/dev/shm`, and `/run/udev:/run/udev:ro` (with
+        `NetworkMode: "host"`): Makes all host device nodes (including
+        `/dev/bus/usb/*` and `/dev/ttyACM*`), shared `/dev/shm/dagwood-dfu.lock`
+        DFU locks, and `udev` netlink hotplug events visible inside the
         container so `libusb` detects when the Dagwood fixture disconnects and
         re-enumerates across USB DFU firmware updates.
 3.  **Manifest Snapshot Resolution, Repository Sync & Test Execution**:
@@ -70,10 +77,10 @@ Satlab host's Docker daemon (`192.168.231.1:2376`).
     *   `src/third_party/chromiumos-overlay`
 
     Inside the container, it then updates the Dagwood fixture firmware over USB
-    DFU if `DW_VERSION` changed and runs `./dagwood`:
+    DFU if `DW_VERSION` changed and runs `./dagwood` scoped to `--board-id`:
     ```bash
-    cd /workspace/src/platform/dagwood && ./build_from_chroot.py -f --flasher dfu && \
-    cd /workspace/src/platform/ec && ./dagwood -p <platform> [-T <test_path>...] [-s <test_scenario>...] [<extra_args>...]
+    cd /workspace/src/platform/dagwood && ./build_from_chroot.py -f --flasher dfu --board-id <24_HEX_SERIAL> && \
+    cd /workspace/src/platform/ec && ./dagwood --board-id <24_HEX_SERIAL> -p <platform> [-T <test_path>...] [-s <test_scenario>...] [<extra_args>...]
     ```
     `runner.py` attaches to `/containers/{id}/logs?stdout=1&stderr=1&follow=1`,
     demultiplexes Docker's 8-byte framed stdout/stderr stream in real time, and

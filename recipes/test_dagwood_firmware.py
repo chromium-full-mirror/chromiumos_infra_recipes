@@ -51,6 +51,9 @@ def RunSteps(api: RecipeApi, properties: TestDagwoodFirmwareProperties):
     if api.buildbucket.gitiles_commit.id:
       cmd.extend(['--manifest-commit', api.buildbucket.gitiles_commit.id])
 
+    if api.buildbucket.build.builder.builder:
+      cmd.extend(['--builder-name', api.buildbucket.build.builder.builder])
+
     cmd.extend(['--output-json', api.json.output()])
 
     base_variant = {'build_target': ','.join(platforms)}
