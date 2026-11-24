@@ -2,11 +2,13 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-"""Recipe to automate kernel version bumps in the release-keys repository."""
+"""Recipe to automate keyset management operations in the release-keys repository."""
 
 from typing import Generator
 
 from PB.chromite.api.signing import (
+    KernelDatakeyRotationOp,
+    KernelSubkeyRotationOp,
     KernelVersionBumpOp,
     KeysetManagerRequest,
     KeysetManagerResponse,
@@ -139,12 +141,13 @@ def RunSteps(api: RecipeApi,
         pres.logs["override keyset"] = (
             f"Now using: {STAGING_KEYSET} because this is a staging build.")
 
-      # We force dry_run=False in the BAPI request to ensure the docker
-      # container persists changes so this builder can create a CL.
-      # This builder is then responsible for abandoning said CL in staging or
-      # dry_run mode.
+      # Staging always forces dry_run=True (matching key_manager.py) so staging
+      # builds never mint permanent Cloud KMS keyrings/HSM keys in chromeos-bot
+      # while still exercising local /keys mutations, regenerate_keysets.sh,
+      # and CL creation/abandon. In production, forward properties.dry_run so
+      # dry-run builds skip Cloud KMS mutations and generate local /keys diffs.
       request = KeysetManagerRequest(
-          dry_run=False,
+          dry_run=dry_run,
           release_keys_checkout=str(release_keys_path),
           bug=properties.bug,
           keyset=target_keyset,
@@ -243,6 +246,12 @@ def RunSteps(api: RecipeApi,
 def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
   kernel_bump_op = [KeysetOp(kernel_version_bump=KernelVersionBumpOp())]
   minios_bump_op = [KeysetOp(minios_version_bump=MiniOsVersionBumpOp())]
+  kernel_subkey_rotation_op = [
+      KeysetOp(kernel_subkey_rotation=KernelSubkeyRotationOp())
+  ]
+  kernel_datakey_rotation_op = [
+      KeysetOp(kernel_datakey_rotation=KernelDatakeyRotationOp())
+  ]
 
   yield api.test(
       "basic",
@@ -547,12 +556,7 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
           post_process.LogContains,
           "keyset manager docker operations.call chromite.api.SigningService/KeysetManager",
           "request",
-          ['"keyset": "BryaMPKeys"'],
-      ),
-      api.post_check(
-          post_process.StepCommandDoesNotContain,
-          "keyset manager docker operations.call chromite.api.SigningService/KeysetManager.write input file",
-          ["dry_run"],
+          ['"keyset": "BryaMPKeys"', '"dryRun": true'],
       ),
       api.post_check(
           post_process.StepCommandDoesNotContain,
@@ -646,12 +650,7 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
           post_process.LogContains,
           "keyset manager docker operations.call chromite.api.SigningService/KeysetManager",
           "request",
-          [f'"keyset": "{STAGING_KEYSET}"'],
-      ),
-      api.post_check(
-          post_process.StepCommandDoesNotContain,
-          "keyset manager docker operations.call chromite.api.SigningService/KeysetManager.write input file",
-          ["dry_run"],
+          [f'"keyset": "{STAGING_KEYSET}"', '"dryRun": true'],
       ),
       api.post_check(
           post_process.StepCommandContains,
@@ -726,6 +725,238 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
       api.post_check(
           post_process.SummaryMarkdown,
           "KeysetManager failed: top-level container error",
+      ),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
+  )
+
+  yield api.test(
+      "operations-kernel-subkey-rotation",
+      api.properties(
+          KeysetManagerProperties(
+              bug=587907585,
+              keyset="BryaMPKeys",
+              operations=kernel_subkey_rotation_op,
+          )),
+      api.cros_build_api.set_api_return(
+          "keyset manager docker operations",
+          "SigningService/KeysetManager",
+          data='{"status": 1, "results": [{"status": 1, "op_name": "KernelSubkeyRotation", "modified_files": ["BryaMPKeys-v24/kernel_subkey.vbpubk", "BryaMPKeys-v24/kernel.keyblock"]}]}',
+      ),
+      api.git.use_mock(True),
+      api.git.get_working_dir_diff_files(
+          "M keyset/public/definitions/brya.json\n"),
+      api.post_check(
+          post_process.LogContains,
+          "keyset manager docker operations.call chromite.api.SigningService/KeysetManager",
+          "request",
+          ['"keyset": "BryaMPKeys"', '"kernelSubkeyRotation": {}'],
+      ),
+      api.post_check(
+          post_process.StepCommandDoesNotContain,
+          "keyset manager docker operations.call chromite.api.SigningService/KeysetManager.write input file",
+          ["dryRun", "dry_run"],
+      ),
+      api.post_check(
+          post_process.StepCommandContains,
+          "keyset manager docker operations.regenerate_keysets.sh",
+          [
+              "./keyset/public/scripts/regenerate_keysets.sh",
+              "../BryaMPKeys-v24",
+          ],
+      ),
+      api.post_check(
+          post_process.StepCommandContains,
+          "write commit message",
+          [
+              "firmware: Update keysets (KernelSubkeyRotation) for BryaMPKeys\n\n"
+              "Generated by keyset_manager recipe.\n"
+              "See https://cr-buildbucket.appspot.com/build/0 for job details.\n\n"
+              "Operation executed: KernelSubkeyRotation\n\n"
+              "BUG=b:587907585\n"
+              "TEST=CQ\n"
+          ],
+      ),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "operations-kernel-datakey-rotation",
+      api.properties(
+          KeysetManagerProperties(
+              bug=587907585,
+              keyset="BryaMPKeys",
+              operations=kernel_datakey_rotation_op,
+          )),
+      api.cros_build_api.set_api_return(
+          "keyset manager docker operations",
+          "SigningService/KeysetManager",
+          data='{"status": 1, "results": [{"status": 1, "op_name": "KernelDatakeyRotation", "modified_files": ["BryaMPKeys-v25/kernel_data_key.vbpubk", "BryaMPKeys-v25/kernel.keyblock"]}]}',
+      ),
+      api.git.use_mock(True),
+      api.git.get_working_dir_diff_files(
+          "M keyset/public/definitions/brya.json\n"),
+      api.post_check(
+          post_process.LogContains,
+          "keyset manager docker operations.call chromite.api.SigningService/KeysetManager",
+          "request",
+          ['"keyset": "BryaMPKeys"', '"kernelDatakeyRotation": {}'],
+      ),
+      api.post_check(
+          post_process.StepCommandDoesNotContain,
+          "keyset manager docker operations.call chromite.api.SigningService/KeysetManager.write input file",
+          ["dryRun", "dry_run"],
+      ),
+      api.post_check(
+          post_process.StepCommandContains,
+          "keyset manager docker operations.regenerate_keysets.sh",
+          [
+              "./keyset/public/scripts/regenerate_keysets.sh",
+              "../BryaMPKeys-v25",
+          ],
+      ),
+      api.post_check(
+          post_process.StepCommandContains,
+          "write commit message",
+          [
+              "firmware: Update keysets (KernelDatakeyRotation) for BryaMPKeys\n\n"
+              "Generated by keyset_manager recipe.\n"
+              "See https://cr-buildbucket.appspot.com/build/0 for job details.\n\n"
+              "Operation executed: KernelDatakeyRotation\n\n"
+              "BUG=b:587907585\n"
+              "TEST=CQ\n"
+          ],
+      ),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "operations-staging-kernel-subkey-rotation",
+      api.properties(
+          KeysetManagerProperties(
+              bug=587907585,
+              update_all=True,
+              dry_run=False,
+              operations=kernel_subkey_rotation_op,
+          )),
+      api.buildbucket.build(
+          build_pb2.Build(
+              builder=builder_common_pb2.BuilderID(
+                  project="chromeos",
+                  bucket="staging",
+                  builder="staging-keyset-manager",
+              ))),
+      api.cros_build_api.set_api_return(
+          "keyset manager docker operations",
+          "SigningService/KeysetManager",
+          data='{"status": 1, "results": [{"status": 1, "op_name": "KernelSubkeyRotation", "modified_files": ["DevPreMPKeys/kernel_subkey.vbpubk", "DevPreMPKeys/kernel.keyblock"]}]}',
+      ),
+      api.git.use_mock(True),
+      api.git.get_working_dir_diff_files(
+          "M keyset/public/DevPreMPKeys/kernel.keyblock\n"),
+      api.post_check(
+          post_process.LogContains,
+          "keyset manager docker operations.call chromite.api.SigningService/KeysetManager",
+          "request",
+          [
+              f'"keyset": "{STAGING_KEYSET}"',
+              '"dryRun": true',
+              '"kernelSubkeyRotation": {}',
+          ],
+      ),
+      api.post_check(post_process.MustRun, "abandon CL 1"),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "operations-kernel-subkey-rotation-dry-run",
+      api.properties(
+          KeysetManagerProperties(
+              bug=587907585,
+              keyset="BryaMPKeys",
+              dry_run=True,
+              operations=kernel_subkey_rotation_op,
+          )),
+      api.cros_build_api.set_api_return(
+          "keyset manager docker operations",
+          "SigningService/KeysetManager",
+          data='{"status": 1, "results": [{"status": 1, "op_name": "KernelSubkeyRotation", "modified_files": ["BryaMPKeys-v24/kernel_subkey.vbpubk", "BryaMPKeys-v24/kernel.keyblock"]}]}',
+      ),
+      api.git.use_mock(True),
+      api.git.get_working_dir_diff_files(
+          "M keyset/public/BryaMPKeys-v24/kernel.keyblock\n"),
+      api.post_check(
+          post_process.LogContains,
+          "keyset manager docker operations.call chromite.api.SigningService/KeysetManager",
+          "request",
+          [
+              '"keyset": "BryaMPKeys"',
+              '"dryRun": true',
+              '"kernelSubkeyRotation": {}',
+          ],
+      ),
+      api.post_check(
+          post_process.StepCommandDoesNotContain,
+          "create gerrit change for chromeos/platform/release-keys.git_cl upload",
+          ["--reviewers"],
+      ),
+      api.post_check(post_process.MustRun, "abandon CL 1"),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "operations-kernel-datakey-rotation-dry-run",
+      api.properties(
+          KeysetManagerProperties(
+              bug=587907585,
+              keyset="BryaMPKeys",
+              dry_run=True,
+              operations=kernel_datakey_rotation_op,
+          )),
+      api.cros_build_api.set_api_return(
+          "keyset manager docker operations",
+          "SigningService/KeysetManager",
+          data='{"status": 1, "results": [{"status": 1, "op_name": "KernelDatakeyRotation", "modified_files": ["BryaMPKeys-v25/kernel_data_key.vbpubk", "BryaMPKeys-v25/kernel.keyblock"]}]}',
+      ),
+      api.git.use_mock(True),
+      api.git.get_working_dir_diff_files(
+          "M keyset/public/BryaMPKeys-v25/kernel.keyblock\n"),
+      api.post_check(
+          post_process.LogContains,
+          "keyset manager docker operations.call chromite.api.SigningService/KeysetManager",
+          "request",
+          [
+              '"keyset": "BryaMPKeys"',
+              '"dryRun": true',
+              '"kernelDatakeyRotation": {}',
+          ],
+      ),
+      api.post_check(
+          post_process.StepCommandDoesNotContain,
+          "create gerrit change for chromeos/platform/release-keys.git_cl upload",
+          ["--reviewers"],
+      ),
+      api.post_check(post_process.MustRun, "abandon CL 1"),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "operations-op-partial-error",
+      api.properties(
+          KeysetManagerProperties(
+              bug=587907585,
+              keyset="BryaMPKeys",
+              operations=kernel_subkey_rotation_op,
+          )),
+      api.cros_build_api.set_api_return(
+          "keyset manager docker operations",
+          "SigningService/KeysetManager",
+          data='{"status": 2, "results": [{"status": 3, "op_name": "KernelSubkeyRotation", "error_message": "partial failure"}]}',
+      ),
+      api.git.use_mock(True),
+      api.post_check(
+          post_process.SummaryMarkdown,
+          "Keyset operation KernelSubkeyRotation failed: partial failure",
       ),
       api.post_process(post_process.DropExpectation),
       status="FAILURE",
