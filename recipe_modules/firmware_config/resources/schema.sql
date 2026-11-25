@@ -13,7 +13,9 @@
 -- and is stored once, however many builds produce it.
 -- FirmwareRegressions and FoundInstances store tracked firmware regressions and
 -- their resolved bad firmware version ranges (auto_qual.FirmwareRegression,
--- FoundInstance and BadFirmwareRecord).
+-- FoundInstance and BadFirmwareRecord). PinnedFirmwareAlerts records detected
+-- bad firmware pins so fw-bugs files at most one Buganizer issue per
+-- (RegressionId, Model).
 
 -- One row per build that published configs. Branch and ManifestCommitId are the
 -- branch and the commit of the manifest that the build synced, which pins the
@@ -151,3 +153,29 @@ SELECT
   f.LastMajor, f.LastMinor, f.LastPatch
 FROM FoundInstances AS f
 JOIN FirmwareRegressions AS r ON r.RegressionId = f.RegressionId;
+
+-- One row per detected bad firmware pin (Enforcement = 'BLOCK') recorded by
+-- fw-bugs so each (RegressionId, Model) files at most one Buganizer issue and
+-- only comments when a new (Source, Slot, Version) pin appears.
+CREATE TABLE PinnedFirmwareAlerts (
+  RegressionId INT64 NOT NULL,
+  -- Lowercase device model name (e.g. 'trulo', 'trulo_lite_ish').
+  Model STRING(128) NOT NULL,
+  -- Pinned-config repo source: 'firmware-config', 'boxster', or
+  -- 'android-desktop'.
+  Source STRING(64) NOT NULL,
+  -- Pinned firmware image and region: 'ap-ro', 'ap-rw', 'ec-ro', or 'ec-rw'.
+  Slot STRING(32) NOT NULL,
+  -- Dotted three-part pinned firmware version (e.g. '15217.771.148').
+  Version STRING(64) NOT NULL,
+  -- Lowercase board / platform name (e.g. 'nissa').
+  Platform STRING(128) NOT NULL,
+  -- Matched firmware build target name from FoundInstances (e.g. 'trulo').
+  Target STRING(128) NOT NULL,
+  -- Repo-relative path to the config file where the bad pin was found.
+  ConfigPath STRING(MAX),
+  -- Buganizer issue ID filed for this (RegressionId, Model).
+  IssueId INT64 NOT NULL,
+  WrittenAt TIMESTAMP NOT NULL OPTIONS (allow_commit_timestamp = true)
+) PRIMARY KEY (RegressionId, Model, Source, Slot, Version),
+  INTERLEAVE IN PARENT FirmwareRegressions ON DELETE CASCADE;
