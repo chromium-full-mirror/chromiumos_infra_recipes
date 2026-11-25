@@ -1951,7 +1951,6 @@
     ],
     "cwd": "[CLEANUP]/chromiumos_workspace/src/config-internal",
     "env": {
-      "GOOGLE_APPLICATION_CREDENTIALS": "/creds/service_accounts/service-account-chromeos.json",
       "PYTHONPATH": "[CLEANUP]/chromiumos_workspace/src/config/payload_utils:[CLEANUP]/chromiumos_workspace/infra/config:[CLEANUP]/chromiumos_workspace/src/config-internal"
     },
     "name": "update ref.gerrit transaction.filter test plans by availability step",
@@ -2011,7 +2010,6 @@
     ],
     "cwd": "[CLEANUP]/chromiumos_workspace/src/config-internal",
     "env": {
-      "GOOGLE_APPLICATION_CREDENTIALS": "/creds/service_accounts/service-account-chromeos.json",
       "PYTHONPATH": "[CLEANUP]/chromiumos_workspace/src/config/payload_utils:[CLEANUP]/chromiumos_workspace/infra/config:[CLEANUP]/chromiumos_workspace/src/config-internal"
     },
     "name": "update ref.gerrit transaction.filter test plans by availability step (2)",
@@ -2071,7 +2069,6 @@
     ],
     "cwd": "[CLEANUP]/chromiumos_workspace/src/config-internal",
     "env": {
-      "GOOGLE_APPLICATION_CREDENTIALS": "/creds/service_accounts/service-account-chromeos.json",
       "PYTHONPATH": "[CLEANUP]/chromiumos_workspace/src/config/payload_utils:[CLEANUP]/chromiumos_workspace/infra/config:[CLEANUP]/chromiumos_workspace/src/config-internal"
     },
     "name": "update ref.gerrit transaction.filter test plans by availability step (3)",

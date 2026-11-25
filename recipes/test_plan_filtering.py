@@ -69,9 +69,6 @@ CONFIG_INTERNAL_PATH = 'src/config-internal'
 PAYLOAD_UTILS_PATH = os.path.join(CONFIG_PATH, 'payload_utils')
 TEST_PLANS_PATH = 'test/plans'
 
-# Cloud Credentials
-CLOUD_CREDS_PATH = '/creds/service_accounts/service-account-chromeos.json'
-
 PathLike = Union[str, Path]
 
 
@@ -150,11 +147,7 @@ def _run_filter_command_and_commit(api: RecipeApi, input_file: PathLike,
     python_paths.append('{}'.format(api.cros_source.workspace_path /
                                     dependency))
 
-  with api.context(
-      env={
-          'GOOGLE_APPLICATION_CREDENTIALS': CLOUD_CREDS_PATH,
-          'PYTHONPATH': ':'.join(python_paths)
-      }):
+  with api.context(env={'PYTHONPATH': ':'.join(python_paths)}):
     api.step('filter test plans by availability step', filter_command)
 
   api.git.add([output_file])
