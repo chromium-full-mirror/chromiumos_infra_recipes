@@ -92,9 +92,9 @@ Satlab host's Docker daemon (`192.168.231.1:2376`).
 5.  **ResultDB Reporting**:
     `runner.py` parses `twister.json` and reports each Zephyr `ztest` testcase
     to `ResultSink` (`luci.resultsink.v1.Sink/ReportTestResults`):
-    *   **Test ID**: `chromeos.ec.<safe_platform>.<testcase_identifier>` (with
-        `/` in platform names replaced by `.`, e.g.,
-        `chromeos.ec.realtek.rts5912.aic.i2c.test_i2c_basic`).
+    *   **Test ID**: `<testcase_identifier>` directly from Twister (e.g.,
+        `aic.i2c.test_i2c_basic`), without a `chromeos.ec.` or platform prefix,
+        matching other Zephyr/EC Twister results in ResultDB/Testhaus.
     *   **Status**: `PASS`, `FAIL`, or `SKIP` (for `skipped`/`filtered`).
     *   **Tags**: `platform` (e.g., `realtek/rts5912`) and `suite` (e.g.,
         `aic.i2c`).

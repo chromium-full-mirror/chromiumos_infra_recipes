@@ -495,7 +495,7 @@ def report_results_to_resultdb(
         tags.append({"key": "hostname", "value": bot_id})
 
       tr = {
-          "testId": f"chromeos.ec.{safe_platform}.{tc_name}",
+          "testId": tc_name,
           "resultId": f"tc-{len(test_results)}",
           "status": rdb_status,
           "expected": expected,

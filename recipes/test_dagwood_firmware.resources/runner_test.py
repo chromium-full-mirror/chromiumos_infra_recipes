@@ -197,9 +197,12 @@ class RunnerTest(unittest.TestCase):
       )
 
     self.assertEqual(stats["passed"], 1)
-    tags = {
-        t["key"]: t["value"] for t in captured["body"]["testResults"][0]["tags"]
-    }
+    tr = captured["body"]["testResults"][0]
+    self.assertEqual(tr["testId"], "aic.i2c.test_basic")
+    tags = {t["key"]: t["value"] for t in tr["tags"]}
+    self.assertEqual(tags["platform"], "npcx9/npcx9m7f")
+    self.assertEqual(tags["model"], "npcx9/npcx9m7f")
+    self.assertEqual(tags["image"], "dagwood-release-main/npcx9.npcx9m7f")
     self.assertEqual(tags["job_name"], "ec-dagwood-npcx-nightly")
     self.assertEqual(tags["buildbucket_builder"], "ec-dagwood-npcx-nightly")
     self.assertEqual(tags["hostname"], "crossk-satlab-example-dagwood-3")
