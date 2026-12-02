@@ -4,6 +4,8 @@
 
 """Tests generate_payload_sbom and _to_payload_description."""
 
+import json
+
 from recipe_engine import post_process
 
 from PB.chromite.api.payload import Build, DLCImage, GenerationRequest, SignedImage, UnsignedImage
@@ -86,13 +88,25 @@ def RunSteps(api):
     desc = _to_payload_description(req)
     api.assertions.assertEqual(desc, expected_desc)
 
-  # Use the first input to test generate_payload_sbom
-  first_req = _TEST_CASES[0][0]
-  out_path = api.path.mkdtemp() / 'payload.spdx.json'
-  api.cros_ssci.generate_payload_sbom(first_req, out_path)
+  out_dir = api.path.mkdtemp()
+  api.cros_ssci.generate_payload_sbom(_TEST_CASES[0][0],
+                                      out_dir / 'signed_payload.spdx.json')
+  api.cros_ssci.generate_payload_sbom(_TEST_CASES[2][0],
+                                      out_dir / 'dlc_payload.spdx.json')
 
 
 def GenTests(api):
+
+  def assert_sbom_annotations(check, steps, step_name, log_name,
+                              expected_comments):
+    doc = json.loads(steps[step_name].logs[log_name])
+    annotations = doc.get('annotations', [])
+    check([a['comment'] for a in annotations] == expected_comments)
+    for annotation in annotations:
+      check(annotation['annotator'] == 'Organization: Google LLC')
+      check(annotation['annotationType'] == 'OTHER')
+      check(annotation['annotationDate'] == doc['creationInfo']['created'])
+
   yield api.test(
       'basic',
       api.test_util.test_child_build(
@@ -101,5 +115,24 @@ def GenTests(api):
           git_repo='https://chrome-internal.googlesource.com/chromeos/manifest-internal',
       ).build,
       api.post_check(post_process.StepSuccess, 'generate Payload SBOM'),
+      api.post_check(
+          assert_sbom_annotations,
+          'generate Payload SBOM.write paygen SPDX SBOM',
+          'signed_payload.spdx.json',
+          [
+              'com.google.luci.bbid=8945511751514863184',
+              'com.google.luci.builder=chromeos/postsubmit/kukui-release-main',
+          ],
+      ),
+      api.post_check(
+          assert_sbom_annotations,
+          'generate Payload SBOM (2).write paygen SPDX SBOM',
+          'dlc_payload.spdx.json',
+          [
+              'com.google.luci.bbid=8945511751514863184',
+              'com.google.luci.builder=chromeos/postsubmit/kukui-release-main',
+              'com.google.sbom.quality.l1-ceiling=DLC stub SBOMs are used for inventory tracking only',
+          ],
+      ),
       api.post_process(post_process.DropExpectation),
   )

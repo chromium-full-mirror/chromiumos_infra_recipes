@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 from urllib.parse import quote as url_quote
-from typing import List
+from typing import List, Mapping, Optional
 from recipe_engine import step_data
 from recipe_engine.recipe_api import RecipeApi
 from recipe_engine.config_types import Path
@@ -42,6 +42,12 @@ _SPDX_TOOL_VERSION = "1"
 
 _BASELINE_SPDX_FILENAME = 'baseline-sbom.spdx.json'
 _KERNEL_SPDX_FILENAME = 'kernel-sbom.spdx.json'
+
+# SBOM labels.
+_LABEL_LUCI_BBID = 'com.google.luci.bbid'
+_LABEL_LUCI_BUILDER = 'com.google.luci.builder'
+_LABEL_L1_CEILING = 'com.google.sbom.quality.l1-ceiling'
+_DLC_L1_CEILING_REASON = 'DLC stub SBOMs are used for inventory tracking only'
 
 
 def _parse_protojson(s: str, proto_class: type[Message]) -> Message:
@@ -140,8 +146,9 @@ def _build_main_package(name: str, version: str) -> dict:
 # In the future, this may become its own tooling and ingest PackageMetadata
 # protojson directly to produce a SPDX file (using SDPX tooling).
 def _build_spdx_dict(name: str, unique_id: str, creation_time: datetime,
-                     packages: List[PackageMetadata],
-                     main_package: dict[str, str]) -> dict:
+                     packages: List[PackageMetadata], main_package: dict[str,
+                                                                         str],
+                     labels: Optional[Mapping[str, str]] = None) -> dict:
   """Construct a SPDX JSON file based on PackageMetadata.
 
   Args:
@@ -152,6 +159,8 @@ def _build_spdx_dict(name: str, unique_id: str, creation_time: datetime,
       main_package: A SPDX package dict that serves as the "main" package
           of this SPDX document. This should be constructed to reflect the
           built system image (e.g. version, etc)
+      labels: Optional mapping of SBOM label keys to values to emit as
+          top-level SPDX document annotations.
   Returns:
       A dict that can be serialized into a SPDX JSON document.
   """
@@ -168,12 +177,13 @@ def _build_spdx_dict(name: str, unique_id: str, creation_time: datetime,
       *list(map(_to_spdx_package_relationship, packages)),
   ]
 
+  # Add timezone suffix to be fully compliant with ISO-8601.
+  created = creation_time.isoformat() + 'Z'
   spdx_dict = {
       "SPDXID": _SPDX_DOCUMENT_ID,
       "creationInfo": {
-          # Add timezone suffix to be fully compliant with ISO-8601.
           "created":
-              creation_time.isoformat() + 'Z',
+              created,
           "creators": [
               f"Organization: {_SPDX_ORGANIZATION}",
               f"Tool: {_SPDX_TOOL_NAME}-{_SPDX_TOOL_VERSION}",
@@ -186,6 +196,13 @@ def _build_spdx_dict(name: str, unique_id: str, creation_time: datetime,
       "packages": spdx_packages,
       "relationships": spdx_relationships,
   }
+  if labels:
+    spdx_dict["annotations"] = [{
+        "annotator": f"Organization: {_SPDX_ORGANIZATION}",
+        "annotationType": "OTHER",
+        "annotationDate": created,
+        "comment": f"{key}={value}",
+    } for key, value in labels.items()]
   return spdx_dict
 
 
@@ -213,6 +230,8 @@ class CrosSsciApi(RecipeApi):
     builder_full_name = self.m.buildbucket.builder_full_name
     build_id = self.m.buildbucket.build.id
     version_str = str(self.m.cros_version.version)
+    labels = {_LABEL_LUCI_BBID: str(build_id)} if build_id else {}
+    labels[_LABEL_LUCI_BUILDER] = builder_full_name
 
     tempdir = self.m.path.mkdtemp('cros_ssci')
     result = {}
@@ -227,6 +246,7 @@ class CrosSsciApi(RecipeApi):
               name="ChromeOS System Image",
               version=version_str,
           ),
+          labels=labels,
       )
 
       local_path = tempdir / _BASELINE_SPDX_FILENAME
@@ -258,6 +278,7 @@ class CrosSsciApi(RecipeApi):
               name=f"ChromeOS_Kernel_{builder_full_name}",
               version=version_str,
           ),
+          labels=labels,
       )
 
       local_path = tempdir / _KERNEL_SPDX_FILENAME
@@ -287,6 +308,10 @@ class CrosSsciApi(RecipeApi):
       version = self.m.cros_version.version
       unique_id_hash = hashlib.sha256(
           paygen_req.SerializeToString()).hexdigest()
+      labels = {_LABEL_LUCI_BBID: str(build_id)} if build_id else {}
+      labels[_LABEL_LUCI_BUILDER] = builder_full_name
+      if paygen_req.HasField('tgt_dlc_image'):
+        labels[_LABEL_L1_CEILING] = _DLC_L1_CEILING_REASON
 
       spdx_dict = _build_spdx_dict(
           name=f"ChromeOS Update Payload SBOM: {_to_payload_description(paygen_req)}",
@@ -297,6 +322,7 @@ class CrosSsciApi(RecipeApi):
               name=f"ChromeOS_UpdatePayload_{unique_id_hash}",
               version=str(version),
           ),
+          labels=labels,
       )
 
       return self.m.file.write_json("write paygen SPDX SBOM", out_path,
@@ -323,6 +349,9 @@ class CrosSsciApi(RecipeApi):
       builder_full_name = self.m.buildbucket.builder_full_name
       build_id = self.m.buildbucket.build.id
       version = self.m.cros_version.version
+      labels = {_LABEL_LUCI_BBID: str(build_id)} if build_id else {}
+      labels[_LABEL_LUCI_BUILDER] = builder_full_name
+      labels[_LABEL_L1_CEILING] = _DLC_L1_CEILING_REASON
 
       spdx_dict = _build_spdx_dict(
           name=f"ChromeOS DLC SBOM: {dlc_name}",
@@ -333,6 +362,7 @@ class CrosSsciApi(RecipeApi):
               name=f"ChromeOS_DLC_{dlc_name}",
               version=str(version),
           ),
+          labels=labels,
       )
 
       return self.m.file.write_json("write DLC SPDX SBOM", out_path,
