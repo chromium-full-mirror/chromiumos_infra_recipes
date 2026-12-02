@@ -4,6 +4,7 @@
 
 """Module providing helpers for keyset creation and operations."""
 
+import fnmatch
 import re
 from typing import Any
 from PB.chromite.api import signing
@@ -220,7 +221,7 @@ class KeysetUtilsApi(recipe_api.RecipeApi):
     Args:
       work_keyset_dir: Directory containing intermediate keyset artifacts.
       inbox_dir: Destination directory to stage quorum inbox artifacts.
-      artifacts_to_stage: Artifact file names to stage.
+      artifacts_to_stage: Artifact file names or fnmatch glob patterns to stage.
 
     Returns:
       List of destination Paths copied into inbox_dir.
@@ -235,20 +236,24 @@ class KeysetUtilsApi(recipe_api.RecipeApi):
           "discover quorum inbox artifacts",
           work_keyset_dir,
       )
-      artifact_filenames = {self.m.path.basename(p) for p in workdir_paths}
-      pres.logs["found_artifacts"] = sorted(artifact_filenames)
+      artifact_filenames = sorted(
+          {self.m.path.basename(p) for p in workdir_paths})
+      pres.logs["found_artifacts"] = artifact_filenames
 
-      to_stage = [a for a in artifacts_to_stage if a in artifact_filenames]
-      missing_artifacts = [
-          a for a in artifacts_to_stage if a not in artifact_filenames
-      ]
+      to_stage = []
+      missing_artifacts = []
+      for pattern in artifacts_to_stage:
+        matches = fnmatch.filter(artifact_filenames, pattern)
+        if matches:
+          to_stage.extend(matches)
+        else:
+          missing_artifacts.append(pattern)
+      to_stage = list(dict.fromkeys(to_stage))
 
       missing_artifact_str = ""
       if missing_artifacts:
         missing_artifact_str = f"\nmissing {len(missing_artifacts)} artifact(s)"
-        pres.logs["missing_artifacts"] = [
-            self.m.path.basename(a) for a in missing_artifacts
-        ]
+        pres.logs["missing_artifacts"] = missing_artifacts
 
       if not to_stage:
         raise StepFailure(

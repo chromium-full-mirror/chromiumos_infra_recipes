@@ -102,3 +102,30 @@ def GenTests(api: recipe_test_api.RecipeTestApi):
       api.post_process(post_process.DropExpectation),
       status="FAILURE",
   )
+
+  yield api.test(
+      "glob-patterns",
+      api.properties(artifacts_to_stage=[
+          "kek*.pem",
+          "*.vbpubk",
+          "*.vbpubk2",
+      ]),
+      api.step_data(
+          "stage quorum inbox.discover quorum inbox artifacts",
+          api.file.listdir([
+              "b.vbpubk",
+              "a.vbpubk",
+              "kek_a.pem",
+              "unrelated.txt",
+          ]),
+      ),
+      api.post_check(post_process.MustRun, "stage quorum inbox.stage a.vbpubk"),
+      api.post_check(post_process.MustRun, "stage quorum inbox.stage b.vbpubk"),
+      api.post_check(post_process.MustRun,
+                     "stage quorum inbox.stage kek_a.pem"),
+      api.post_check(post_process.DoesNotRun,
+                     "stage quorum inbox.stage unrelated.txt"),
+      api.post_check(post_process.StepTextContains, "stage quorum inbox",
+                     ["staged 3 artifact(s)", "missing 1 artifact(s)"]),
+      api.post_process(post_process.DropExpectation),
+  )
