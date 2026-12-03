@@ -39,12 +39,6 @@ def RunSteps(api: RecipeApi, properties: DupitProperties) -> None:
             rsync_mirror_address=mirror.uri,
             rsync_mirror_rate_limit=mirror.rate,
             gs_distfiles_uri=properties.gs_uri,
-            ignore_missing_args=properties.ignore_missing_args,
-            filter_missing_links=properties.filter_missing_links,
-            regex_for_archival_sync=properties.regex_for_archival_sync,
-            gs_uri_for_archival_sync=properties.gs_uri_for_archival_sync,
-            path_datetime_for_archival_sync=properties
-            .path_datetime_for_archival_sync,
             gs_topdir_backfill=properties.gs_topdir_backfill,
         )
         api.cros_dupit.run()
@@ -72,32 +66,6 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
           },
       ],
       'gs_uri': 'gs://chromeos-mirror-test/gentoo/distfiles/',
-      'ignore_missing_args': False,
-      'filter_missing_links': False,
-  }
-  arch_props = {
-      'mirrors': [
-          {
-              'uri': 'rsync://arch.mirror.constant.com/archlinux/',
-              'rate': '50m',
-          },
-          {
-              'uri': 'rsync://mirror.sfo12.us.leaseweb.net/archlinux/',
-              'rate': '50m',
-          },
-      ],
-      'gs_uri':
-          'gs://chromeos-mirror-test/archlinux/',
-      'ignore_missing_args':
-          True,
-      'filter_missing_links':
-          True,
-      'regex_for_archival_sync':
-          '^.+[.](db|db.tar.gz|files|files.tar.gz)$',
-      'gs_uri_for_archival_sync':
-          'gs://chromeos-mirror/archlinux-archive/repos/',
-      'path_datetime_for_archival_sync':
-          '%Y/%m/%d/%H%M%S%f/',
   }
 
   props = good_props.copy()
@@ -129,41 +97,6 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
           ('mirror from rsync://mirrors.rit.edu/gentoo/distfiles.copy'
            ' new distfiles to gs.gsutil upload new distfiles to gs://'
            'chromeos-mirror-test/gentoo/distfiles/')),
-      api.post_process(
-          post_process.DoesNotRun,
-          ('mirror from rsync://mirrors.rit.edu/gentoo/distfiles.'
-           'copy new distfiles to gs.gsutil upload additional regex files'
-           ' to gs://chromeos-mirror-test/gentoo/distfiles/')),
-  )
-
-  yield api.test(
-      'basic-arch',
-      api.step_data(
-          'mirror from rsync://arch.mirror.constant.com/archlinux/.copy new distfiles to gs.list new distfiles',
-          stdout=api.raw_io.output_text('new_distfile.tar.gz')),
-      api.properties(**arch_props),
-      api.post_process(
-          post_process.MustRun,
-          ('mirror from rsync://arch.mirror.constant.com/archlinux/.'
-           'gsutil list distfiles in gs://chromeos-mirror-test/archlinux/'),
-      ),
-      api.post_process(
-          post_process.MustRun,
-          ('mirror from rsync://arch.mirror.constant.com/archlinux/.'
-           'copy new distfiles to gs.gsutil upload additional regex files'
-           ' to gs://chromeos-mirror-test/archlinux/'),
-      ),
-      api.post_process(
-          post_process.MustRun,
-          ('mirror from rsync://arch.mirror.constant.com/archlinux/.'
-           'rsync distfiles from rsync://arch.mirror.constant.com/archlinux/'),
-      ),
-      api.post_process(
-          post_process.DoesNotRun,
-          ('mirror from rsync://mirror.sfo12.us.leaseweb.net/archlinux/.'
-           'rsync distfiles from rsync://mirror.sfo12.us.leaseweb.net/archlinux/'
-          ),
-      ),
   )
 
   yield api.test(
