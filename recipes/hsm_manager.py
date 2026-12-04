@@ -303,7 +303,7 @@ def GenTests(api: RecipeTestApi):
       api.properties(
           HSMManagerProperties(
               create_keys_hsm_request=CreateKeysHsmRequest(
-                  keyset_name="FooPreMPKeys"), bug=12345)),
+                  keyset_name="FooPreMPKeys", project="prod"), bug=12345)),
       api.post_check(
           post_process.PropertyEquals,
           "signing_docker_image",
@@ -412,8 +412,9 @@ def GenTests(api: RecipeTestApi):
   yield api.test(
       "hsm-create-keys-calc-next",
       api.properties(
-          HSMManagerProperties(create_keys_hsm_request=CreateKeysHsmRequest(),
-                               build_target="atlas", is_mp=True, bug=12345)),
+          HSMManagerProperties(
+              create_keys_hsm_request=CreateKeysHsmRequest(project="prod"),
+              build_target="atlas", is_mp=True, bug=12345)),
       api.step_data(
           "create HSM keys.calc next keyset version.list existing keysets",
           api.file.listdir(["AtlasMPKeys-v2"]),
@@ -431,7 +432,7 @@ def GenTests(api: RecipeTestApi):
       api.properties(
           HSMManagerProperties(
               create_keys_hsm_request=CreateKeysHsmRequest(
-                  keyset_name="AtlasMPKeys-v2"), bug=12345)),
+                  keyset_name="AtlasMPKeys-v2", project="prod"), bug=12345)),
       api.path.exists(api.src_state.workspace_path /
                       "src/platform/signing/keys/keyset/public/AtlasMPKeys-v2"),
       api.post_check(
@@ -454,7 +455,7 @@ def GenTests(api: RecipeTestApi):
       api.properties(
           HSMManagerProperties(
               finalize_keys_hsm_request=FinalizeKeysHsmRequest(
-                  keyset_name="FooPreMPKeys"),
+                  keyset_name="FooPreMPKeys", project="prod"),
               bug=12345,
               quorum_build_id=87654321,
           )),

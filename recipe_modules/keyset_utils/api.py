@@ -38,8 +38,8 @@ class KeysetUtilsApi(recipe_api.RecipeApi):
     """Prepares a CreateKeysHsmRequest for SigningService.
 
     Sets mandatory runtime fields (docker_image, release_keys_checkout,
-    work_dir, dry_run) and calls calc_keyset_version to validate or deduce
-    keyset_name.
+    work_dir, dry_run), validates project when dry_run is false, and calls
+    calc_keyset_version to validate or deduce keyset_name.
 
     Args:
       request: CreateKeysHsmRequest properties passed from build input.
@@ -59,6 +59,9 @@ class KeysetUtilsApi(recipe_api.RecipeApi):
     # Default to dry run in staging.
     if not request.HasField("dry_run"):
       request.dry_run = is_staging
+    if not request.dry_run and not request.project:
+      return request, ("`project` (in `create_keys_hsm_request`) must be "
+                       "specified when `dry_run` is false.")
 
     # Default to preMP.
     is_mp = is_mp if is_mp is not None else False
@@ -88,7 +91,8 @@ class KeysetUtilsApi(recipe_api.RecipeApi):
     """Prepares a FinalizeKeysHsmRequest for SigningService.
 
     Sets mandatory runtime fields (docker_image, release_keys_checkout,
-    work_dir, dry_run) and validates keyset_name.
+    work_dir, dry_run), validates project when dry_run is false, and validates
+    keyset_name.
 
     Args:
       request: FinalizeKeysHsmRequest properties passed from build input.
@@ -116,6 +120,10 @@ class KeysetUtilsApi(recipe_api.RecipeApi):
     # Default to dry run in staging.
     if not request.HasField("dry_run"):
       request.dry_run = is_staging
+    if not request.dry_run and not request.project:
+      raise StepFailure(
+          "`project` (in `finalize_keys_hsm_request`) must be specified when "
+          "`dry_run` is false.")
 
     with self.m.step.nest("requested keyset") as pres:
       pres.logs["keyset_name"] = str(request.keyset_name)

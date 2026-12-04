@@ -20,6 +20,7 @@ DEPS = [
 def RunSteps(api: recipe_api.RecipeApi):
   req = signing.FinalizeKeysHsmRequest(
       keyset_name=api.properties.get("keyset_name", ""),
+      project=api.properties.get("project", ""),
   )
   configured = api.keyset_utils.finalize_hsm_request(
       req,
@@ -43,6 +44,31 @@ def GenTests(api: recipe_test_api.RecipeTestApi):
           "FooPreMPKeys",
       ),
       api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "prod",
+      api.properties(
+          keyset_name="FooPreMPKeys",
+          is_staging=False,
+          project="prod",
+      ),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "missing-project-failure",
+      api.properties(
+          keyset_name="FooPreMPKeys",
+          is_staging=False,
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          r".*`project` \(in `finalize_keys_hsm_request`\) must be specified "
+          r"when `dry_run` is false\..*",
+      ),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
   )
 
   yield api.test(
