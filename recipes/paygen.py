@@ -13,7 +13,9 @@ from typing import Any
 from typing import Callable
 from typing import Dict
 from typing import List
+from typing import NamedTuple
 from typing import Optional
+from typing import Set
 from typing import Tuple
 from typing import Union
 
@@ -25,7 +27,8 @@ from PB.go.chromium.org.luci.buildbucket.proto.common import GerritChange
 from PB.chromite.api.payload import (GenerationResponse, GenerationRequest,
                                      GenerateUnsignedPayloadRequest,
                                      GenerateUnsignedPayloadResponse,
-                                     FinalizePayloadRequest, UnsignedPayload)
+                                     FinalizePayloadRequest,
+                                     FinalizePayloadResponse, UnsignedPayload)
 from PB.recipes.chromeos.paygen import PaygenProperties
 from recipe_engine import post_process
 from recipe_engine.post_process_inputs import Step
@@ -33,7 +36,8 @@ from recipe_engine.recipe_api import RecipeApi
 from recipe_engine.recipe_api import StepFailure
 from recipe_engine.recipe_test_api import RecipeTestApi
 from recipe_engine.recipe_test_api import TestData
-
+from RECIPE_MODULES.chromeos.cros_ssci.api import LocalSBOM
+from RECIPE_MODULES.chromeos.cros_ssci.api import UploadedSBOM
 
 DEPS = [
     'recipe_engine/bcid_reporter',
@@ -74,6 +78,13 @@ PROPERTIES = PaygenProperties
 
 # Number of total tries on individual paygen jobs to attempt.
 _PAYGEN_TRY_COUNT = 2
+
+
+class PaygenResult(NamedTuple):
+  """Outcome of a single paygen request, pairing response with target SBOM."""
+  response: Union[GenerationResponse, GenerateUnsignedPayloadResponse,
+                  FinalizePayloadResponse]
+  target_sbom: Optional[UploadedSBOM] = None
 
 
 def RunSteps(api: RecipeApi, properties: PaygenProperties):
@@ -140,7 +151,7 @@ def DoRunSteps(api: RecipeApi, properties: PaygenProperties):
 
         # Function to do a single paygen, given a request object.
         def do_a_paygen(req: PaygenProperties.PaygenRequest,
-                        tries: int) -> GenerationResponse:
+                        tries: int) -> PaygenResult:
           """Generate a single payload, given a request object.
 
           Args:
@@ -148,7 +159,8 @@ def DoRunSteps(api: RecipeApi, properties: PaygenProperties):
             tries: the number try we're on.
 
           Returns:
-            GenerationResponse from payload generation.
+            PaygenResult containing the payload generation response and any
+            verified target image SBOM to carry forward.
           """
           # Number of retries doesn't include the first try.
           suffix = '' if tries == 1 else ' retry ({})'.format(tries - 1)
@@ -184,33 +196,45 @@ def DoRunSteps(api: RecipeApi, properties: PaygenProperties):
                 name='making single unsigned payload{}'.format(suffix),
                 step_text=payload_name)
             if get_failure_reason(resp):
-              return resp
+              return PaygenResult(resp)
             # Verify bcid provenance.
-            failed_paygen_input_artifact_verification.update(
-                download_and_verify_paygen_inputs(
-                    api, resp.unsigned_payloads,
-                    properties.paygen_input_provenance_verification_fatal))
+            failed_inputs = download_and_verify_paygen_inputs(
+                api, resp.unsigned_payloads,
+                properties.paygen_input_provenance_verification_fatal)
+            failed_paygen_input_artifact_verification.update(failed_inputs)
+
+            target_sbom = find_target_sbom(api, req.generation_request,
+                                           resp.unsigned_payloads,
+                                           failed_inputs)
 
             finalize_req.payloads.extend(resp.unsigned_payloads)
-            return api.cros_build_api.PayloadService.FinalizePayload(
+            finalize_resp = api.cros_build_api.PayloadService.FinalizePayload(
                 finalize_req, name='finalizing single payload{}'.format(suffix),
                 step_text=payload_name)
+            return PaygenResult(finalize_resp, target_sbom)
 
           # Otherwise, use the GeneratePayload BAPI endpoint.
-          return api.cros_build_api.PayloadService.GeneratePayload(
-              req.generation_request,
-              name='making single payload{}'.format(suffix),
-              step_text=payload_name)
+          return PaygenResult(
+              api.cros_build_api.PayloadService.GeneratePayload(
+                  req.generation_request,
+                  name='making single payload{}'.format(suffix),
+                  step_text=payload_name))
 
         # Go through each request now and do paygen with our parallel runner.
         for request in properties.requests:
           pres.logs['request'] = MessageToJson(request)
 
+          def _report_success(
+              result: PaygenResult,
+              generation_request: GenerationRequest = request.generation_request
+          ):
+            if not get_failure_reason(result.response):
+              report_paygen_success_to_snoopy(api, result.response,
+                                              generation_request,
+                                              result.target_sbom)
+
           paygen_parallel_runner.run_function_async(
-              do_a_paygen, request,
-              success_handler=lambda resp, req=request, api=api:
-              report_paygen_success_to_snoopy(api, resp, req.generation_request)
-              if not get_failure_reason(resp) else None,
+              do_a_paygen, request, success_handler=_report_success,
               try_count=_PAYGEN_TRY_COUNT)
 
       errors, total_retries = [], 0
@@ -218,7 +242,6 @@ def DoRunSteps(api: RecipeApi, properties: PaygenProperties):
       for paygen_response in paygen_parallel_runner.wait_for_and_get_responses(
       ):
 
-        response = paygen_response.resp
         request = paygen_response.req
 
         total_retries += paygen_response.call_count - 1
@@ -228,6 +251,8 @@ def DoRunSteps(api: RecipeApi, properties: PaygenProperties):
         if paygen_response.errored:
           errors.append(paygen_response)
           continue
+
+        response = paygen_response.resp.response
 
         failure_reason = get_failure_reason(response)
         if failure_reason:
@@ -429,30 +454,114 @@ def get_paygen_response_artifacts(
   ]
 
 
-def report_paygen_success_to_snoopy(api: RecipeApi, resp: GenerationResponse,
-                                    req: GenerationRequest):
-  for artifact in get_paygen_response_artifacts(resp):
+def find_target_sbom(api: RecipeApi, req: GenerationRequest,
+                     unsigned_payloads: List[UnsignedPayload],
+                     failed_inputs: Set[str]) -> Optional[UploadedSBOM]:
+  """Resolve the target image SBOM for locally signed OS and MiniOS payloads.
+
+  Only locally signed, non-dry-run requests targeting a signed OS image (both
+  regular OS and MiniOS) carry forward the target image's SBOM, and only when
+  BCID provenance verification actually ran and accepted the target image.
+  DLC and unsigned test payloads stay on stub SBOMs. Lookup errors are isolated
+  so paygen falls back to a stub without failing.
+
+  Note that the current `chromeosimage://` BCID policy verifies provenance
+  only; the downloaded SBOM bytes are verified against the referenced digest
+  before re-upload.
+  """
+  if (not req.use_local_signing or req.dryrun or
+      not req.HasField('tgt_signed_image') or
+      not api.signing.bcid_verification_enabled or not unsigned_payloads or
+      not unsigned_payloads[0].payload_inputs):
+    return None
+
+  # All payloads in a request share one target image, listed first by chromite.
+  target = unsigned_payloads[0].payload_inputs[0]
+  target_bucket = urllib.parse.urlparse(target.gs_path).netloc
+  if target.gs_path not in failed_inputs and target_bucket:
+    with api.step.nest('find target image SBOM'):
+      with api.failures.ignore_exceptions():
+        attestation_path = api.signing.get_bcid_attestation_pattern.format(
+            artifact=target.path.path)
+        target_sha256 = api.file.file_hash(target.path.path)
+        return api.cros_ssci.find_attested_sbom(
+            attestation_path, target_sha256, expected_gs_bucket=target_bucket)
+
+  return None
+
+
+def _download_target_sbom(
+    api: RecipeApi,
+    target_sbom: Optional[UploadedSBOM],
+    artifacts: List[Union[GenerationResponse.VersionedArtifact,
+                          FinalizePayloadResponse.VersionedArtifact]],
+) -> Optional[LocalSBOM]:
+  """Download and digest-verify `target_sbom` once for a request's artifacts."""
+  has_gs_artifact = any(
+      a.file_path.location is common_pb2.Path.Location.OUTSIDE and
+      a.remote_uri.startswith('gs://') for a in artifacts)
+  if target_sbom and has_gs_artifact:
+    with api.failures.ignore_exceptions():
+      return api.cros_ssci.download_verified_sbom(target_sbom)
+  return None
+
+
+def _upload_payload_sbom(
+    api: RecipeApi,
+    req: GenerationRequest,
+    artifact: Union[GenerationResponse.VersionedArtifact,
+                    FinalizePayloadResponse.VersionedArtifact],
+    local_target_sbom: Optional[LocalSBOM],
+) -> UploadedSBOM:
+  """Upload `local_target_sbom` onto `artifact`, falling back to a stub SBOM."""
+  parsed_uri = urllib.parse.urlparse(artifact.remote_uri)
+  gs_bucket = parsed_uri.netloc
+  sbom_gs_path = f"{parsed_uri.path.lstrip('/')}.spdx.json"
+  if local_target_sbom and artifact.remote_uri.startswith('gs://'):
+    with api.failures.ignore_exceptions():
+      return api.cros_ssci.upload_sbom(local_target_sbom.path,
+                                       gs_bucket=gs_bucket,
+                                       gs_path=sbom_gs_path,
+                                       digest=local_target_sbom.digest)
+
+  with api.step.nest(
+      f'generate and upload payload sbom: {artifact.file_path.path}'):
+    local_spdx_path = api.path.mkdtemp('cros_ssci_') / 'payload.spdx.json'
+    api.cros_ssci.generate_payload_sbom(req, local_spdx_path)
+    return api.cros_ssci.upload_sbom(local_spdx_path, gs_bucket=gs_bucket,
+                                     gs_path=sbom_gs_path)
+
+
+def report_paygen_success_to_snoopy(
+    api: RecipeApi,
+    resp: Union[GenerationResponse, FinalizePayloadResponse],
+    req: GenerationRequest,
+    target_sbom: Optional[UploadedSBOM] = None,
+):
+  """Report finalized payloads and their SBOMs to BCID.
+
+  SBOM download, upload, and reporting errors are isolated so they never skip
+  `report_gcs`.
+  """
+  artifacts = get_paygen_response_artifacts(resp)
+  local_target_sbom = (
+      _download_target_sbom(api, target_sbom, artifacts)
+      if req.use_local_signing else None)
+
+  for artifact in artifacts:
     with api.failures.ignore_exceptions():
       if artifact.file_path.location is common_pb2.Path.Location.OUTSIDE:
         abspath = artifact.file_path.path
         file_hash = api.file.file_hash(abspath, test_data='deadbeef')
         # Only generate BCID attestation when local signing is used.
         if req.use_local_signing:
-          with api.step.nest(f'generate and upload payload sbom: {abspath}'):
-            parsed_uri = urllib.parse.urlparse(artifact.remote_uri)
-            gs_bucket = parsed_uri.netloc
-            gs_path = parsed_uri.path.lstrip('/')
-            local_spdx_path = api.path.mkdtemp(
-                'cros_ssci_') / 'payload.spdx.json'
-            api.cros_ssci.generate_payload_sbom(req, local_spdx_path)
-            uploaded_sbom = api.cros_ssci.upload_sbom(
-                local_spdx_path, gs_bucket=gs_bucket,
-                gs_path=f'{gs_path}.spdx.json')
-
-          # Report GCS attestation.
-          api.bcid_reporter.report_sbom(uploaded_sbom.digest,
-                                        uploaded_sbom.gs_url,
-                                        sbom_subjects=[file_hash])
+          with api.failures.ignore_exceptions():
+            uploaded_sbom = _upload_payload_sbom(api, req, artifact,
+                                                 local_target_sbom)
+            api.bcid_reporter.report_sbom(uploaded_sbom.digest,
+                                          uploaded_sbom.gs_url,
+                                          sbom_subjects=[file_hash])
+          # Report GCS attestation even if SBOM upload or reporting fails.
           api.bcid_reporter.report_gcs(file_hash, artifact.remote_uri)
       else:
         raise api.step.StepFailure(
@@ -1168,6 +1277,14 @@ def GenTests(api: RecipeTestApi):
           post_process.MustRun,
           'doing paygen.running paygen operations in parallel.snoop: report_gcs'
       ),
+      api.post_check(
+          post_process.DoesNotRun,
+          'doing paygen.running paygen operations in parallel.find target image SBOM'
+      ),
+      api.post_check(
+          post_process.MustRun,
+          'doing paygen.running paygen operations in parallel.generate and upload payload sbom: /path/to/cros_chroot/out/tmp/delta.bin'
+      ),
       api.post_process(post_process.DropExpectation),
   )
 
@@ -1309,4 +1426,192 @@ def GenTests(api: RecipeTestApi):
       ),
       api.post_process(post_process.DropExpectation),
       status='FAILURE',
+  )
+
+  # Target image SBOM carry-forward for signed OS and MiniOS payloads.
+  parallel_step = 'doing paygen.running paygen operations in parallel'
+  find_target_sbom_step = f'{parallel_step}.find target image SBOM'
+  hash_target_step = f'{find_target_sbom_step}.Compute file hash'
+  read_target_bundle_step = (
+      f'{find_target_sbom_step}.find attested SBOM.read attestation bundle')
+  download_sbom_step = f'{parallel_step}.download and verify SBOM'
+  download_sbom_gsutil_step = f'{download_sbom_step}.gsutil download SBOM'
+  upload_target_sbom_step = f'{parallel_step}.gsutil upload'
+  stub_sbom_step = (f'{parallel_step}.generate and upload payload sbom: '
+                    '/path/to/cros_chroot/out/tmp/delta.bin')
+  report_sbom_step = f'{parallel_step}.snoop: report_sbom'
+  report_gcs_step = f'{parallel_step}.snoop: report_gcs'
+
+  target_gs_path = (
+      'gs://chromeos-releases/stable-channel/coral/13425.90.0/target.bin')
+  target_sha256 = (
+      'cc367919f9c6336c410526c6c022ab0294a5c7d64f3193bfa1f668c999c3a2d6')
+  target_sbom = UploadedSBOM(
+      digest='efe2d5a849c5f3c1491576a0cf7d277ef3e9e7df2e312500c598da781328e341',
+      gs_url=f'{target_gs_path}.spdx.json',
+  )
+  target_bundle = api.cros_ssci.image_attestation_bundle(
+      target_sha256, target_sbom)
+  local_signing_kwargs = {
+      'bucket': 'b',
+      'verify': True,
+      'use_local_signing': True,
+      'docker_image': 'us-docker.pkg.dev/chromeos-release-bot/signing/foo',
+  }
+  signed_delta_req = GenerationRequest(
+      src_signed_image=api.paygen_orchestration.SIGNED_SRC,
+      tgt_signed_image=api.paygen_orchestration.SIGNED_TGT,
+      **local_signing_kwargs,
+  )
+
+  def payload_input(gs_path: str, local_path: str) -> Dict[str, Any]:
+    return {
+        'gs_path': gs_path,
+        'path': {
+            'path': local_path
+        },
+        'is_archive': False,
+    }
+
+  target_input = payload_input(target_gs_path, '[CLEANUP]/local/target.bin')
+  source_input = payload_input(
+      'gs://chromeos-releases/stable-channel/coral/13421.89.0/source.bin',
+      '[CLEANUP]/local/source.bin',
+  )
+  signed_delta_payload = {
+      **delta_payload_resp,
+      'payload_inputs': [target_input, source_input],
+  }
+  signed_input_files = api.path.files_exist(
+      api.path.cleanup_dir / 'local/target.bin.intoto.jsonl',
+      api.path.cleanup_dir / 'local/source.bin.intoto.jsonl',
+  )
+  payload_json_step = api.step_data(
+      f'doing paygen.gsutil cat {full_payload_uri}.json',
+      stdout=api.raw_io.output(payload_json_data),
+  )
+
+  def signed_sbom_test(
+      name: str,
+      *extra_data: TestData,
+      request: GenerationRequest = signed_delta_req,
+      unsigned_payloads: Optional[List[Dict[str, Any]]] = None,
+      versioned_artifacts: Optional[List[Dict[str, Any]]] = None,
+      bundle: Optional[str] = target_bundle,
+  ) -> TestData:
+    if unsigned_payloads is None:
+      unsigned_payloads = [signed_delta_payload]
+    if versioned_artifacts is None:
+      versioned_artifacts = [delta_outside_chroot_with_uri]
+      extra_data = (payload_json_step, *extra_data)
+    if bundle is not None:
+      extra_data = (
+          api.step_data(hash_target_step, api.file.file_hash(target_sha256)),
+          api.step_data(read_target_bundle_step, api.file.read_text(bundle)),
+          *extra_data,
+      )
+    return api.test(
+        name,
+        api.buildbucket.generic_build(builder='staging-paygen-mpa',
+                                      bucket='staging'),
+        signed_input_files,
+        api.properties(
+            PaygenProperties(requests=[{
+                'generation_request': request
+            }], use_split_paygen=True)),
+        *generate_split_payload_response(
+            api, payloads=unsigned_payloads,
+            versioned_artifacts=versioned_artifacts),
+        *extra_data,
+        api.post_process(post_process.DropExpectation),
+    )
+
+  yield signed_sbom_test(
+      'signed-delta-carries-forward-target-sbom',
+      api.post_check(post_process.StepCommandContains, hash_target_step,
+                     ['file_hash', '[CLEANUP]/local/target.bin']),
+      api.post_check(post_process.StepCommandContains, read_target_bundle_step,
+                     ['[CLEANUP]/local/target.bin.intoto.jsonl']),
+      api.post_check(post_process.StepCommandContains,
+                     download_sbom_gsutil_step, [
+                         'cp', target_sbom.gs_url,
+                         '[CLEANUP]/cros_ssci__tmp_1/target.spdx.json'
+                     ]),
+      api.post_check(post_process.StepCommandContains, upload_target_sbom_step,
+                     [
+                         'cp', '[CLEANUP]/cros_ssci__tmp_1/target.spdx.json',
+                         f'{full_payload_uri}.spdx.json'
+                     ]),
+      api.post_check(post_process.StepCommandContains, report_sbom_step, [
+          '-digest', target_sbom.digest, '-gcs-uri',
+          f'{full_payload_uri}.spdx.json', '-sbom-subject', 'deadbeef'
+      ]),
+      api.post_check(post_process.DoesNotRun, stub_sbom_step),
+      api.post_check(post_process.MustRun, report_gcs_step),
+  )
+
+  minios_payload = {**delta_payload_resp, 'payload_inputs': [target_input]}
+  yield signed_sbom_test(
+      'signed-minios-carries-forward-target-sbom',
+      payload_json_step,
+      api.step_data(f'doing paygen.gsutil cat {full_payload_uri}2.json',
+                    stdout=api.raw_io.output(payload_json_data)),
+      api.post_check(post_process.MustRun, download_sbom_step),
+      api.post_check(post_process.DoesNotRun, f'{download_sbom_step} (2)'),
+      api.post_check(post_process.StepCommandContains, upload_target_sbom_step,
+                     [
+                         'cp', '[CLEANUP]/cros_ssci__tmp_1/target.spdx.json',
+                         f'{full_payload_uri}.spdx.json'
+                     ]),
+      api.post_check(post_process.StepCommandContains,
+                     f'{upload_target_sbom_step} (2)', [
+                         'cp', '[CLEANUP]/cros_ssci__tmp_1/target.spdx.json',
+                         f'{full_payload_uri}2.spdx.json'
+                     ]),
+      api.post_check(post_process.StepCommandContains, report_sbom_step, [
+          '-digest', target_sbom.digest, '-gcs-uri',
+          f'{full_payload_uri}.spdx.json'
+      ]),
+      api.post_check(post_process.StepCommandContains,
+                     f'{report_sbom_step} (2)', [
+                         '-digest', target_sbom.digest, '-gcs-uri',
+                         f'{full_payload_uri}2.spdx.json'
+                     ]),
+      api.post_check(post_process.DoesNotRun, stub_sbom_step),
+      request=GenerationRequest(
+          full_update=True,
+          tgt_signed_image=api.paygen_orchestration.SIGNED_TGT,
+          minios=True,
+          **local_signing_kwargs,
+      ),
+      unsigned_payloads=[minios_payload] * 2,
+      versioned_artifacts=[
+          delta_outside_chroot_with_uri,
+          {
+              **delta_outside_chroot_with_uri, 'remote_uri':
+                  f'{full_payload_uri}2'
+          },
+      ],
+  )
+
+  yield signed_sbom_test(
+      'target-verification-failure-falls-back-to-stub',
+      api.step_data(
+          f'{parallel_step}.verify provenance.verifying provenance for target.bin.bcid_verifier: verify provenance',
+          retcode=1),
+      api.post_check(post_process.DoesNotRun, find_target_sbom_step),
+      api.post_check(post_process.MustRun, stub_sbom_step),
+      api.post_check(post_process.MustRun, report_gcs_step),
+      bundle=None,
+  )
+
+  yield signed_sbom_test(
+      'sbom-report-failure-still-reports-gcs',
+      *[
+          api.step_data(f'{report_sbom_step}{suffix}', retcode=1)
+          for suffix in ('', ' (2)', ' (3)', ' (4)')
+      ],
+      api.post_check(post_process.MustRun,
+                     f'{parallel_step}.ignored exception'),
+      api.post_check(post_process.MustRun, report_gcs_step),
   )

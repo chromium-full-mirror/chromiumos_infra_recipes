@@ -4,10 +4,13 @@
 
 """API for working with SSCI."""
 
+import base64
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
+import json
 from urllib.parse import quote as url_quote
+from urllib.parse import urlsplit
 from typing import List, Mapping, Optional
 from recipe_engine import step_data
 from recipe_engine.recipe_api import RecipeApi
@@ -29,6 +32,13 @@ class UploadedSBOM:
   digest: str
   gs_url: str
 
+
+@dataclass(frozen=True)
+class LocalSBOM:
+  """Local SBOM file paired with its verified SHA-256 hex digest."""
+  path: Path
+  digest: str
+
 # SPDX consts.
 _SPDX_DOCUMENT_ID = "SPDXRef-DOCUMENT"
 _SPDX_PACKAGE_MAIN_ID = "SPDXRef-Package-main"
@@ -48,6 +58,79 @@ _LABEL_LUCI_BBID = 'com.google.luci.bbid'
 _LABEL_LUCI_BUILDER = 'com.google.luci.builder'
 _LABEL_L1_CEILING = 'com.google.sbom.quality.l1-ceiling'
 _DLC_L1_CEILING_REASON = 'DLC stub SBOMs are used for inventory tracking only'
+
+# BCID v0.1 reference attestation constants.
+_IN_TOTO_PAYLOAD_TYPE = 'application/vnd.in-toto+json'
+_REFERENCE_PREDICATE_V01 = 'https://bcid.corp.google.com/reference/v0.1'
+_SPDX_MIME_TYPE = 'application/spdx+json'
+_GS_WILDCARD_CHARS = '*?[]'
+
+
+def _is_concrete_gs_url(gs_url: str,
+                        expected_bucket: Optional[str] = None) -> bool:
+  """Return True if `gs_url` points to a concrete GCS object without wildcards."""
+  parsed = urlsplit(gs_url)
+  if (parsed.scheme != 'gs' or not parsed.netloc or parsed.query or
+      parsed.fragment):
+    return False
+  if expected_bucket and parsed.netloc != expected_bucket:
+    return False
+  object_path = parsed.path.lstrip('/')
+  return (bool(object_path) and not object_path.endswith('/') and
+          not any(c in gs_url for c in _GS_WILDCARD_CHARS))
+
+
+def _extract_spdx_reference(statement: dict,
+                            artifact_sha256: str) -> Optional[UploadedSBOM]:
+  """Return the GCS SPDX SBOM referenced for `artifact_sha256`, or None."""
+  if statement.get('predicateType') != _REFERENCE_PREDICATE_V01:
+    return None
+
+  predicate = statement.get('predicate') or {}
+  if predicate.get('mimeType') != _SPDX_MIME_TYPE:
+    return None
+
+  location = predicate.get('location')
+  digest_map = predicate.get('digest') or {}
+  sbom_digest = digest_map.get('sha256')
+  if (not isinstance(location, str) or not location.startswith('gs://') or
+      not isinstance(sbom_digest, str) or not sbom_digest):
+    return None
+
+  for subject in statement.get('subject') or []:
+    subject_digest = (subject.get('digest') or {}).get('sha256')
+    if subject_digest == artifact_sha256:
+      return UploadedSBOM(digest=sbom_digest, gs_url=location)
+
+  return None
+
+
+def _find_attested_sboms(attestation_bundle: str,
+                         artifact_sha256: str) -> list[UploadedSBOM]:
+  """Extract unique GCS SBOMs referenced for `artifact_sha256` in a bundle.
+
+  Args:
+    attestation_bundle: Contents of an in-toto JSONL bundle, with one DSSE
+      envelope JSON object per line.
+    artifact_sha256: Hex SHA-256 digest of the artifact.
+
+  Returns:
+    GCS SBOMs referenced for `artifact_sha256`, deduplicated by SBOM digest
+    (keeping the first location seen for each digest).
+  """
+  sboms_by_digest = {}
+  for line in attestation_bundle.splitlines():
+    if not line.strip():
+      continue
+    envelope = json.loads(line)
+    if envelope.get('payloadType') != _IN_TOTO_PAYLOAD_TYPE:
+      continue
+    statement = json.loads(base64.b64decode(envelope['payload'], validate=True))
+    sbom = _extract_spdx_reference(statement, artifact_sha256)
+    if sbom:
+      sboms_by_digest.setdefault(sbom.digest, sbom)
+
+  return list(sboms_by_digest.values())
 
 
 def _parse_protojson(s: str, proto_class: type[Message]) -> Message:
@@ -368,17 +451,87 @@ class CrosSsciApi(RecipeApi):
       return self.m.file.write_json("write DLC SPDX SBOM", out_path,
                                     data=spdx_dict, indent=2)
 
-  def upload_sbom(self, local_path: Path, gs_bucket: str,
-                  gs_path: str) -> UploadedSBOM:
+  def upload_sbom(self, local_path: Path, gs_bucket: str, gs_path: str,
+                  digest: Optional[str] = None) -> UploadedSBOM:
     """Upload SBOM at `local_path` to GCS under this build's artifact path using `gs_file_name`.
+
+    If `digest` is already known (for example from `download_verified_sbom`),
+    it is reused instead of re-hashing `local_path`.
 
     Returns `UploadedSBOM`, which can be passed to a later report_sbom() call.
     """
-    digest = self.m.file.file_hash(local_path, test_data='feedf00d')
+    if not digest:
+      digest = self.m.file.file_hash(local_path, test_data='feedf00d')
     self.m.gsutil.upload(source=local_path, bucket=gs_bucket, dest=gs_path)
 
     gs_url = f'gs://{gs_bucket}/{gs_path}'
     return UploadedSBOM(digest=digest, gs_url=gs_url)
+
+  def download_verified_sbom(self, sbom: UploadedSBOM) -> Optional[LocalSBOM]:
+    """Download `sbom` to a temporary file and verify its SHA-256 digest.
+
+    Args:
+      sbom: Expected SBOM GCS URL and SHA-256 digest.
+
+    Returns:
+      LocalSBOM with the verified file path and digest, or None on mismatch.
+    """
+    with self.m.step.nest('download and verify SBOM') as presentation:
+      local_path = self.m.path.mkdtemp('cros_ssci_') / 'target.spdx.json'
+      self.m.gsutil.download_url(sbom.gs_url, local_path, name='download SBOM')
+      actual_digest = self.m.file.file_hash(local_path, test_data=sbom.digest)
+      if actual_digest != sbom.digest:
+        presentation.step_text = (
+            f'digest mismatch: got {actual_digest}, expected {sbom.digest}')
+        return None
+      return LocalSBOM(path=local_path, digest=actual_digest)
+
+  def find_attested_sbom(
+      self,
+      attestation_path: Path | str,
+      artifact_sha256: str,
+      expected_gs_bucket: Optional[str] = None,
+  ) -> Optional[UploadedSBOM]:
+    """Find the SBOM referenced by an artifact's in-toto attestation bundle.
+
+    Signatures in the bundle are not checked here. Callers should only pass a
+    bundle from a trusted source whose artifact provenance has been verified,
+    and should verify downloaded SBOM bytes against the returned digest before
+    re-attesting.
+
+    Args:
+      attestation_path: Local path to the artifact's in-toto bundle file.
+      artifact_sha256: Hex SHA-256 digest of the artifact.
+      expected_gs_bucket: Optional GCS bucket that the SBOM URL must match.
+
+    Returns:
+      The referenced UploadedSBOM, or None if the bundle references zero or
+      multiple distinct SBOMs, or the SBOM URL is not a concrete GCS object in
+      `expected_gs_bucket`.
+
+    Raises:
+      StepFailure: If the bundle cannot be read.
+      ValueError, KeyError, TypeError, AttributeError: If the bundle is not a
+        well-formed in-toto JSONL file.
+    """
+    with self.m.step.nest('find attested SBOM') as presentation:
+      attestation_bundle = self.m.file.read_text('read attestation bundle',
+                                                 attestation_path,
+                                                 include_log=False)
+      sboms = _find_attested_sboms(attestation_bundle, artifact_sha256)
+      if len(sboms) != 1:
+        presentation.step_text = f'found {len(sboms)} SBOMs, expected 1'
+        return None
+
+      sbom = sboms[0]
+      if not _is_concrete_gs_url(sbom.gs_url,
+                                 expected_bucket=expected_gs_bucket):
+        presentation.step_text = (
+            f'ignoring unexpected SBOM location: {sbom.gs_url}')
+        return None
+
+      presentation.step_text = f'{sbom.gs_url} ({sbom.digest})'
+      return sbom
 
   def collect_package_metadata(self, chroot: Chroot,
                                sysroot: Sysroot) -> List[PackageMetadata]:

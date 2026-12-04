@@ -5,6 +5,7 @@
 """Module for software supply chain integrity SSCI program"""
 
 from .api import CrosSsciApi as API
+from .test_api import CrosSsciTestApi as TEST_API
 
 DEPS = [
     'recipe_engine/buildbucket',
