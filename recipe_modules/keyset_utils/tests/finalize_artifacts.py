@@ -1,0 +1,128 @@
+# Copyright 2026 The ChromiumOS Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+"""Tests for keyset finalization artifact helpers in keyset_utils."""
+
+from recipe_engine import post_process
+from recipe_engine import recipe_api
+from recipe_engine import recipe_test_api
+
+DEPS = [
+    "recipe_engine/assertions",
+    "recipe_engine/path",
+    "recipe_engine/properties",
+    "keyset_utils",
+]
+
+
+def RunSteps(api: recipe_api.RecipeApi):
+  work_dir = api.path.start_dir / "work"
+  release_keys_path = api.path.start_dir / "release-keys"
+  keyset_name = api.properties.get("keyset_name", "FooPreMPKeys")
+  work_keyset_dir = api.keyset_utils.populate_keyset_work_dir(
+      work_dir=work_dir,
+      keyset_name=keyset_name,
+      inbox_artifacts=api.properties.get("inbox_artifacts", []),
+      release_keys_path=release_keys_path,
+      kms_keyring=api.properties.get(
+          "kms_keyring",
+          "projects/example/locations/us/keyRings/{keyset_name}",
+      ),
+      is_staging=api.properties.get("is_staging", False),
+      dry_run=api.properties.get("dry_run", False),
+  )
+  api.assertions.assertEqual(work_keyset_dir, work_dir / keyset_name)
+
+
+def GenTests(api: recipe_test_api.RecipeTestApi):
+  yield api.test(
+      "basic",
+      api.properties(
+          inbox_artifacts=["sub/inbox1", "inbox2", "kernel_subkey.vbpubk"]),
+      api.post_check(
+          post_process.StepCommandContains,
+          "populate keyset work dir.copy sub/inbox1",
+          [
+              "[START_DIR]/work/inbox/sub/inbox1",
+              "[START_DIR]/work/FooPreMPKeys/inbox1",
+          ],
+      ),
+      api.post_check(
+          post_process.MustRun,
+          "populate keyset work dir.copy kernel_subkey.vbpubk",
+      ),
+      api.post_check(
+          post_process.MustRun,
+          "populate keyset work dir.write pkcs11-config.yaml",
+      ),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "staging-dry-run",
+      api.properties(
+          is_staging=True,
+          dry_run=True,
+          inbox_artifacts=[
+              "firmware_key.vbpubk",
+              "sub/kernel_subkey.vbpubk",
+          ],
+          kms_keyring="projects/example-staging/locations/us/keyRings/dev-keys",
+      ),
+      api.post_check(
+          post_process.MustRun,
+          "populate keyset work dir.copy firmware_key.vbpubk",
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "populate keyset work dir.copy sub/kernel_subkey.vbpubk",
+      ),
+      api.post_check(
+          post_process.StepCommandContains,
+          "populate keyset work dir.copy DevPreMPKeys kernel_subkey.vbpubk",
+          [
+              "[START_DIR]/release-keys/keyset/public/DevPreMPKeys/"
+              "kernel_subkey.vbpubk",
+              "[START_DIR]/work/FooPreMPKeys/kernel_subkey.vbpubk",
+          ],
+      ),
+      api.post_check(
+          post_process.MustRun,
+          "populate keyset work dir.write pkcs11-config.yaml",
+      ),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "prod-dry-run",
+      api.properties(
+          inbox_artifacts=["sub/kernel_subkey.vbpubk"],
+          is_staging=False,
+          dry_run=True,
+      ),
+      api.post_check(
+          post_process.MustRun,
+          "populate keyset work dir.copy sub/kernel_subkey.vbpubk",
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "populate keyset work dir.copy DevPreMPKeys kernel_subkey.vbpubk",
+      ),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "empty-kms-keyring-failure",
+      api.properties(kms_keyring=""),
+      api.post_check(
+          post_process.DoesNotRun,
+          "populate keyset work dir",
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          r".*`kms_keyring` must be non-empty\..*",
+      ),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
+  )

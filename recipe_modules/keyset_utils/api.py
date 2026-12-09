@@ -4,6 +4,7 @@
 
 """Module providing helpers for keyset creation and operations."""
 
+from collections.abc import Iterable
 import fnmatch
 import re
 from typing import Any
@@ -12,6 +13,7 @@ from PB.go.chromium.org.luci.buildbucket.proto import build as build_pb2
 from PB.go.chromium.org.luci.buildbucket.proto import common as common_pb2
 from recipe_engine import recipe_api
 from recipe_engine.recipe_api import StepFailure
+from RECIPE_MODULES.chromeos.signing.api import STAGING_KEYSET
 
 KEYSET_DIR_REGEX = re.compile(
     r"^([a-zA-Z0-9]+?)(MPKeys|PreMPKeys)(?:-v(\d+))?$",
@@ -456,3 +458,71 @@ class KeysetUtilsApi(recipe_api.RecipeApi):
       pres.step_text = (f"downloaded {len(inbox_artifacts)} inbox and "
                         f"{len(outbox_artifacts)} outbox artifact(s)")
       return inbox_artifacts, outbox_artifacts
+
+  def populate_keyset_work_dir(
+      self,
+      work_dir: recipe_api.Path,
+      keyset_name: str,
+      inbox_artifacts: Iterable[str],
+      release_keys_path: recipe_api.Path,
+      kms_keyring: str,
+      is_staging: bool = False,
+      dry_run: bool = False,
+  ) -> recipe_api.Path:
+    """Creates a work_keyset_dir with flattened inbox keys and pkcs11-config.
+
+    Args:
+      work_dir: Working directory holding downloaded inbox/ artifacts.
+      keyset_name: Target keyset directory name under work_dir.
+      inbox_artifacts: Relative artifact paths downloaded into work_dir/inbox.
+      release_keys_path: Path to the local release-keys repository checkout.
+      kms_keyring: Cloud KMS key ring resource name (supports {keyset_name}).
+      is_staging: True if running in a staging build environment.
+      dry_run: True if dry-run/mocks are enabled.
+
+    Returns:
+      Configured work_keyset_dir Path.
+    """
+    if not kms_keyring:
+      raise StepFailure("`kms_keyring` must be non-empty.")
+
+    work_keyset_dir = work_dir / keyset_name
+    with self.m.step.nest("populate keyset work dir"):
+      self.m.file.ensure_directory("ensure work keyset dir", work_keyset_dir)
+      for artifact in inbox_artifacts:
+        basename = self.m.path.basename(artifact)
+        if is_staging and dry_run and basename == "kernel_subkey.vbpubk":
+          continue
+        self.m.file.copy(
+            f"copy {artifact}",
+            work_dir / "inbox" / artifact,
+            work_keyset_dir / basename,
+        )
+
+      if is_staging and dry_run:
+        # Staging dry-runs skip Cloud KMS key import and sign kernel keyblocks
+        # with a shared staging keyring instead, so verify against the
+        # matching DevPreMPKeys kernel_subkey.vbpubk.
+        self.m.file.copy(
+            f"copy {STAGING_KEYSET} kernel_subkey.vbpubk",
+            release_keys_path / "keyset/public" / STAGING_KEYSET /
+            "kernel_subkey.vbpubk",
+            work_keyset_dir / "kernel_subkey.vbpubk",
+        )
+
+      keyring = kms_keyring.format(keyset_name=keyset_name)
+      pkcs11_config = "\n".join([
+          "---",
+          "skip_fork_handlers: true",
+          "tokens:",
+          f'  - key_ring: "{keyring}"',
+          'log_directory: "/var/log/cloudkms-logs"',
+          "allow_software_keys: true",
+          "",
+      ])
+      self.m.file.write_text(
+          "write pkcs11-config.yaml",
+          work_keyset_dir / "pkcs11-config.yaml",
+          pkcs11_config,
+      )
+    return work_keyset_dir
