@@ -20,4 +20,13 @@ message FirmwareBugsAnalyzerProperties {
 
   // Re-analyze even when SpecHash and BranchCursors are already up to date.
   bool force = 4;
+
+  // Optional Cloud Spanner database to read Builds/BuildTargets/ConfigSymbols
+  // from (passed via -builds-database). Defaults to the target database.
+  string builds_database = 5;
+
+  // Optional Cloud Spanner database to mirror FirmwareRegressions definitions
+  // from via `fw-bugs sync` before running `fw-bugs analyze`. Only honored
+  // when staging is true.
+  string sync_from_database = 6;
 }
