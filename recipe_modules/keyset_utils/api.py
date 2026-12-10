@@ -4,7 +4,7 @@
 
 """Module providing helpers for keyset creation and operations."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 import fnmatch
 import re
 from typing import Any
@@ -526,3 +526,43 @@ class KeysetUtilsApi(recipe_api.RecipeApi):
           pkcs11_config,
       )
     return work_keyset_dir
+
+  def copy_finalized_keys(
+      self,
+      work_keyset_dir: recipe_api.Path,
+      release_keys_path: recipe_api.Path,
+      keyset_name: str,
+      patterns: Sequence[str],
+  ) -> None:
+    """Copies finalized keyset artifacts matching patterns into release-keys.
+
+    Args:
+      work_keyset_dir: Working keyset directory with finalized artifacts.
+      release_keys_path: Path to the local release-keys repository checkout.
+      keyset_name: Target keyset directory name under keyset/public.
+      patterns: Filename or fnmatch glob patterns of artifacts to copy.
+    """
+    if not patterns:
+      raise StepFailure("`patterns` must be non-empty.")
+
+    repo_keyset_dir = release_keys_path / "keyset/public" / keyset_name
+    with self.m.step.nest("copy finalized keys to release-keys") as pres:
+      work_paths = self.m.file.listdir("list finalized keyset artifacts",
+                                       work_keyset_dir)
+      filenames = sorted(self.m.path.basename(p) for p in work_paths)
+      to_copy = sorted({
+          name for pattern in patterns
+          for name in fnmatch.filter(filenames, pattern)
+      })
+      if not to_copy:
+        raise StepFailure(
+            f"No finalized keyset artifacts found in {work_keyset_dir}.")
+
+      self.m.file.ensure_directory("ensure release-keys keyset dir",
+                                   repo_keyset_dir)
+      for filename in to_copy:
+        self.m.file.copy(f"copy {filename}", work_keyset_dir / filename,
+                         repo_keyset_dir / filename)
+
+      pres.step_text = f"copied {len(to_copy)} artifact(s)"
+      pres.logs["copied_artifacts"] = to_copy
