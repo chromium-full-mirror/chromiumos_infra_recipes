@@ -8,6 +8,8 @@
 import argparse
 import io
 import json
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -279,6 +281,33 @@ class RunnerTest(unittest.TestCase):
             "total": 1
         },
     )
+
+  def test_main_fails_when_docker_tls_certs_missing(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      out_json = os.path.join(tmpdir, "out.json")
+      args = _make_args(output_json=out_json)
+      with mock.patch("runner.parse_args", return_value=args), \
+           mock.patch("runner.get_docker_ssl_context", return_value=None), \
+           mock.patch("runner.fetch_manifest_snapshot") as mock_fetch, \
+           mock.patch("runner.run_docker_container") as mock_docker:
+        with self.assertRaises(SystemExit) as cm:
+          runner.main()
+
+      self.assertEqual(cm.exception.code, 1)
+      mock_fetch.assert_not_called()
+      mock_docker.assert_not_called()
+      with open(out_json, "r", encoding="utf-8") as f:
+        stats = json.load(f)
+      self.assertEqual(
+          stats,
+          {
+              "passed": 0,
+              "failed": 0,
+              "skipped": 0,
+              "total": 0,
+              "exit_code": 1,
+          },
+      )
 
 
 if __name__ == "__main__":

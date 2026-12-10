@@ -573,22 +573,24 @@ def report_results_to_resultdb(
 
 def main():
   args = parse_args()
-  ctx = get_docker_ssl_context()
-  if not ctx:
-    print(
-        "[!] Warning: Docker TLS certs not found in DOCKER_CERT_PATH or /var/run/docker-certs",
-        file=sys.stderr)
-
   exit_code = 0
   stats = {"passed": 0, "failed": 0, "skipped": 0, "total": 0}
   manifest_commit = None
   repo_revisions = {}
 
-  if not args.skip_update:
-    manifest_commit, repo_revisions = fetch_manifest_snapshot(
-        args.manifest_commit or MANIFEST_SNAPSHOT_REF)
+  ctx = get_docker_ssl_context()
+  if not ctx:
+    print(
+        "[!] Error: Docker TLS certs not found in DOCKER_CERT_PATH or "
+        "/var/run/docker-certs; cannot connect to Satlab Docker daemon.",
+        file=sys.stderr,
+    )
+    exit_code = 1
+  else:
+    if not args.skip_update:
+      manifest_commit, repo_revisions = fetch_manifest_snapshot(
+          args.manifest_commit or MANIFEST_SNAPSHOT_REF)
 
-  if ctx:
     board_id = resolve_board_id()
     print(f"[*] Target Dagwood board ID: {board_id}")
     start_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -602,9 +604,6 @@ def main():
       )
       if stats.get("failed", 0) > 0 and exit_code == 0:
         exit_code = 1
-  else:
-    print("[!] Simulating test execution (no Docker TLS certs).")
-    stats = {"passed": 1, "failed": 0, "skipped": 0, "total": 1}
 
   if manifest_commit:
     stats["manifest_commit"] = manifest_commit
