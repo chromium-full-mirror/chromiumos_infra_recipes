@@ -30,6 +30,22 @@ to ResultDB.
 
 ## Architecture & Execution Flow
 
+The recipe supports two LUCI invocation modes controlled by `worker_builder`:
+
+1.  **Orchestrator Mode (`worker_builder` set)**:
+    Used by the scheduled nightly GCE builders (`ec-dagwood-{ite,rtk,npcx}-nightly`
+    in `pool:ChromeOSTestPlatform`). The orchestrator installs
+    `chromiumos/infra/crosfleet/${platform}` via CIPD, acquires an exclusive
+    Scheduke/Device Manager lease (`crosfleet dut lease`), triggers
+    `worker_builder` (`ec-dagwood-worker`) via Buildbucket pinned strictly to
+    the leased `dut_name`, and always releases that specific lease
+    (`crosfleet dut abandon -lease-ids <id>`) in a `finally:` block. This
+    prevents CI runs from colliding with active developer `crosfleet dut lease`
+    sessions.
+2.  **Direct / Worker Mode (`worker_builder` unset)**:
+    Used by `ec-dagwood-worker` (and legacy Satlab-scheduled builders) running
+    directly on a Satlab Swarming bot.
+
 On Satlab devices, LUCI Swarming tasks execute inside the `drone` container,
 while hardware devices and the `ec-builder:latest` image are managed by the
 Satlab host's Docker daemon (`192.168.231.1:2376`).
@@ -37,8 +53,9 @@ Satlab host's Docker daemon (`192.168.231.1:2376`).
 1.  **Docker TLS Connection**:
     `runner.py` loads client TLS certificates from `DOCKER_CERT_PATH` (default
     `/var/run/docker-certs`: `ca.pem`, `cert.pem`, `key.pem`) and connects to
-    `https://192.168.231.1:2376`. (When TLS certificates are absent, such as in
-    local simulation tests, `runner.py` simulates a passing run.)
+    `https://192.168.231.1:2376`. If TLS certificates are absent, `runner.py`
+    fails immediately with `exit_code=1` so misconfigured Satlab drones do not
+    silently report a false-green run.
 2.  **Container Creation & Hardware Forwarding**:
     `runner.py` extracts the required 24-hex Dagwood serial number from
     `SKYLAB_DUT_ID` (e.g. `dagwood-<24_HEX_SERIAL>`) and creates a privileged
@@ -117,6 +134,13 @@ Configured via `TestDagwoodFirmwareProperties` in
 | `extra_args` | `repeated string` | Additional arguments forwarded to `./dagwood` (e.g., `"--sram"`, `"-b"`). | `[]` |
 | `skip_update` | `bool` | Skip updating git repositories (`--update`) on container startup. | `false` |
 | `skip_dagwood_firmware_update` | `bool` | Skip building and updating the Dagwood fixture firmware via USB DFU prior to running EC AIC tests. | `false` |
+| `builder_name` | `string` | Optional builder name override reported to ResultDB/Testhaus (used when `ec-dagwood-worker` is invoked by a nightly orchestrator). | current builder |
+| `worker_builder` | `string` | When set, runs the recipe in orchestrator mode and triggers this Satlab worker builder (e.g., `"ec-dagwood-worker"`) pinned to the leased `dut_name`. | `""` |
+| `lease_pool` | `string` | Scheduke/UFS pool passed to `crosfleet dut lease -pool` in orchestrator mode. | `"ec-dagwood"` |
+| `lease_board` | `string` | Board passed to `crosfleet dut lease -board` in orchestrator mode. | `"dagwood"` |
+| `lease_model` | `string` | Model passed to `crosfleet dut lease -model` in orchestrator mode (e.g., `"it82002aw"`, `"rts5912"`, `"npcx9m7f"`). | `""` |
+| `lease_minutes` | `int32` | Scheduke lease duration in minutes in orchestrator mode. | `120` |
+| `crosfleet_cipd_ref` | `string` | CIPD version/ref of `chromiumos/infra/crosfleet/${platform}` installed in orchestrator mode. | `"prod"` |
 
 ### Example JSON Properties
 
@@ -159,8 +183,11 @@ Before running this recipe against a Satlab bot:
 From the `infra/recipes` directory:
 
 ```bash
-# Run unit tests for this recipe
+# Run recipe unit tests
 ./recipes.py test run --filter test_dagwood_firmware
+
+# Run runner.py unit tests
+vpython3 recipes/test_dagwood_firmware.resources/runner_test.py -v
 
 # Train expectation files and update generated docs (README.recipes.md)
 ./recipes.py test train --filter test_dagwood_firmware
@@ -174,17 +201,11 @@ PATH="$(realpath ../../src/chromium/depot_tools):$PATH" \
   ./recipes.py test run --filter test_dagwood_firmware
 ```
 
-### Testing on a Satlab Bot with `led`
+### Testing with `led`
 
-You can test local recipe modifications directly against a Satlab bot in the
-`ec-dagwood` pool using `led`.
-
-Because `chromeos/test_runner/test_runner` runs in the `ChromeOSSkylab`
-Swarming pool (where Satlab bots reside), use it as the base `JobDefinition`,
-bundle your local recipe checkout with `led edit-recipe-bundle`, override the
-recipe (`-r test_dagwood_firmware`) and pool dimension (`-d label-pool=ec-dagwood`),
-strip conflicting `test_runner` properties, and set the executable to
-`./luciexe`:
+You can test local recipe modifications using `led` against one of the
+`ec-dagwood-*-nightly` builders (orchestrator mode) or `ec-dagwood-worker`
+(direct Satlab mode).
 
 > **Note:** On gLinux workstations, `/usr/bin/led` is an unrelated system binary
 > that shadows `depot_tools/led` if `depot_tools` appears after `/usr/bin` in
@@ -195,19 +216,18 @@ strip conflicting `test_runner` properties, and set the executable to
 ```bash
 export PATH="$(realpath ../../src/chromium/depot_tools):$PATH"
 
-led get-builder chromeos/test_runner/test_runner | \
+# Test orchestrator mode (leases via Scheduke and dispatches ec-dagwood-worker):
+led get-builder chromeos/test_runner:ec-dagwood-ite-nightly | \
+  led edit -p 'lease_minutes=15' | \
   led edit-recipe-bundle | \
-  led edit \
-    -r test_dagwood_firmware \
-    -d label-pool=ec-dagwood \
-    -p 'platform=["it8xxx2/it82002aw"]' \
-    -p 'extra_args=["--sram"]' | \
-  jq '
-    del(.buildbucket.bbagent_args.build.input.properties |
-        .config, .common_config, ."$chromeos/cts_results_archive",
-        ."$chromeos/cros_tool_runner", ."$chromeos/phosphorus") |
-    .buildbucket.bbagent_args.build.exe = {"cmd": ["./luciexe"]}
-  ' | \
+  led launch
+
+# Or test worker mode directly on a specific Satlab bot:
+led get-builder chromeos/test_runner:ec-dagwood-worker | \
+  led edit -d label-model=it82002aw \
+           -p 'platform=["it8xxx2/it82002aw"]' \
+           -p 'extra_args=["--sram"]' | \
+  led edit-recipe-bundle | \
   led launch
 ```
 

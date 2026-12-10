@@ -26,4 +26,29 @@ message TestDagwoodFirmwareProperties {
   // Skip building and updating the Dagwood fixture firmware over USB DFU
   // prior to running EC AIC tests.
   bool skip_dagwood_firmware_update = 6;
+
+  // Optional builder name to report in Testhaus/ResultDB (used when invoked as
+  // a worker build on behalf of an orchestrator builder).
+  string builder_name = 7;
+
+  // When set, the recipe runs in orchestrator mode: it acquires an exclusive
+  // Scheduke/Device Manager lease via `crosfleet dut lease`, dispatches this
+  // worker builder pinned strictly to the leased dut_name, and releases the
+  // lease in a finally block.
+  string worker_builder = 8;
+
+  // Target UFS/Scheduke pool for the lease (default: "ec-dagwood").
+  string lease_pool = 9;
+
+  // Target board for the lease (default: "dagwood").
+  string lease_board = 10;
+
+  // Target EC model for the lease (e.g. "it82002aw", "rts5912", "npcx9m7f").
+  string lease_model = 11;
+
+  // Lease duration in minutes (default: 120).
+  int32 lease_minutes = 12;
+
+  // CIPD version/ref for crosfleet (default: "prod").
+  string crosfleet_cipd_ref = 13;
 }
