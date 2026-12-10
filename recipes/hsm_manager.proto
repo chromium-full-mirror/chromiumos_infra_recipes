@@ -28,4 +28,10 @@ message HSMManagerProperties {
 
   // Buildbucket build ID which prepared the artifacts for quorum.
   int64 quorum_build_id = 8;
+
+  // Glob patterns of finalized keyset artifacts to copy into release-keys.
+  repeated string keyset_patterns = 9;
+
+  // Cloud KMS key ring resource name (supports {keyset_name}).
+  string kms_keyring = 10;
 }

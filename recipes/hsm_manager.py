@@ -204,8 +204,13 @@ def create_hsm_keys(api: RecipeApi, properties: HSMManagerProperties,
 def finalize_hsm_keys(api: RecipeApi, properties: HSMManagerProperties,
                       release_keys_path):
   with api.step.nest("finalize HSM keys"):
-    if not properties.quorum_build_id:
-      raise StepFailure("`quorum_build_id` is a required property.")
+    for prop, value in (
+        ("quorum_build_id", properties.quorum_build_id),
+        ("kms_keyring", properties.kms_keyring),
+        ("keyset_patterns", properties.keyset_patterns),
+    ):
+      if not value:
+        raise StepFailure(f"`{prop}` is a required property.")
 
     is_staging = api.build_menu.is_staging
     quorum_build = api.buildbucket.get(
@@ -261,7 +266,24 @@ def finalize_hsm_keys(api: RecipeApi, properties: HSMManagerProperties,
             keyset_name=finalize_request.keyset_name,
         ))
 
+    work_keyset_dir = api.keyset_utils.populate_keyset_work_dir(
+        work_dir=work_dir,
+        keyset_name=finalize_request.keyset_name,
+        inbox_artifacts=inbox_artifacts,
+        release_keys_path=release_keys_path,
+        kms_keyring=properties.kms_keyring,
+        is_staging=is_staging,
+        dry_run=finalize_request.dry_run,
+    )
+
     api.cros_build_api.SigningService.FinalizeKeysHsm(finalize_request)
+
+    api.keyset_utils.copy_finalized_keys(
+        work_keyset_dir=work_keyset_dir,
+        release_keys_path=release_keys_path,
+        keyset_name=finalize_request.keyset_name,
+        patterns=list(properties.keyset_patterns),
+    )
 
     summary_lines = [
         f"Keyset finalized: {finalize_request.keyset_name}",
@@ -298,6 +320,8 @@ def GenTests(api: RecipeTestApi):
           })),
   )
 
+  test_keyring = "projects/example/locations/us/keyRings/{keyset_name}"
+  test_patterns = ["*.keyblock", "firmware_*.vbpubk"]
   yield api.test(
       "hsm-create-keys",
       api.properties(
@@ -347,6 +371,8 @@ def GenTests(api: RecipeTestApi):
               bug=12345,
               quorum_artifacts_to_stage=["artifact_a.bin", "artifact_b.json"],
               quorum_inbox_bucket="test-quorum-bucket",
+              kms_keyring=test_keyring,
+              keyset_patterns=test_patterns,
           )),
       api.step_data(
           "create HSM keys.stage quorum inbox.discover quorum inbox artifacts",
@@ -458,6 +484,8 @@ def GenTests(api: RecipeTestApi):
                   keyset_name="FooPreMPKeys", project="prod"),
               bug=12345,
               quorum_build_id=87654321,
+              kms_keyring=test_keyring,
+              keyset_patterns=test_patterns,
           )),
       api.buildbucket.simulated_get(
           quorum_build,
@@ -472,6 +500,17 @@ def GenTests(api: RecipeTestApi):
           "finalize HSM keys.download quorum artifacts."
           "list quorum outbox artifacts",
           api.file.listdir(["out/box"]),
+      ),
+      api.step_data(
+          "finalize HSM keys.copy finalized keys to release-keys."
+          "list finalized keyset artifacts",
+          api.file.listdir([
+              "firmware.keyblock",
+              "firmware_key.vbpubk",
+              "key.vbprivk",
+              "other_key.vbpubk",
+              "pkcs11-config.yaml",
+          ]),
       ),
       api.post_check(
           post_process.StepTextEquals,
@@ -489,6 +528,10 @@ def GenTests(api: RecipeTestApi):
           ],
       ),
       api.post_check(
+          post_process.MustRun,
+          "finalize HSM keys.populate keyset work dir",
+      ),
+      api.post_check(
           post_process.LogContains,
           "finalize HSM keys.call chromite.api.SigningService/FinalizeKeysHsm",
           "request",
@@ -496,6 +539,11 @@ def GenTests(api: RecipeTestApi):
               "us-docker.pkg.dev/chromeos-release-bot/signing/"
               "signing:quorum-123"
           ],
+      ),
+      api.post_check(
+          post_process.StepTextEquals,
+          "finalize HSM keys.copy finalized keys to release-keys",
+          "copied 2 artifact(s)",
       ),
       api.post_check(
           post_process.SummaryMarkdownRE,
@@ -519,6 +567,8 @@ def GenTests(api: RecipeTestApi):
                   keyset_name="FooPreMPKeys", dry_run=True),
               bug=12345,
               quorum_build_id=87654321,
+              kms_keyring=test_keyring,
+              keyset_patterns=test_patterns,
           )),
       api.buildbucket.simulated_get(
           build_pb2.Build(
@@ -535,6 +585,11 @@ def GenTests(api: RecipeTestApi):
                   })),
           ),
           step_name="finalize HSM keys.get quorum build",
+      ),
+      api.step_data(
+          "finalize HSM keys.copy finalized keys to release-keys."
+          "list finalized keyset artifacts",
+          api.file.listdir(["firmware.keyblock"]),
       ),
       api.post_check(
           post_process.StepWarning,
@@ -570,6 +625,8 @@ def GenTests(api: RecipeTestApi):
                   keyset_name="FooPreMPKeys"),
               bug=12345,
               quorum_build_id=87654321,
+              kms_keyring=test_keyring,
+              keyset_patterns=test_patterns,
           )),
       api.buildbucket.simulated_get(
           build_pb2.Build(
@@ -606,6 +663,8 @@ def GenTests(api: RecipeTestApi):
               finalize_keys_hsm_request=FinalizeKeysHsmRequest(
                   keyset_name="FooPreMPKeys"),
               bug=12345,
+              kms_keyring=test_keyring,
+              keyset_patterns=test_patterns,
           )),
       api.post_check(
           post_process.SummaryMarkdown,
