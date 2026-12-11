@@ -29,4 +29,11 @@ message FirmwareBugsAnalyzerProperties {
   // from via `fw-bugs sync` before running `fw-bugs analyze`. Only honored
   // when staging is true.
   string sync_from_database = 6;
+
+  // Skip scanning Gitiles pinned firmware repositories (-skip-pin-scan).
+  bool skip_pin_scan = 7;
+
+  // Preview pinned firmware Buganizer actions without filing bugs
+  // (-dry-run-pins).
+  bool dry_run_pins = 8;
 }

@@ -75,7 +75,8 @@ def RunSteps(api: RecipeApi,
 
   Args:
     api: Recipe engine API handle.
-    properties: Input properties configuring CIPD version and target database.
+    properties: Input properties configuring CIPD version, target database,
+      and pin scanning.
 
   Raises:
     StepFailure: If sync_from_database is set without staging=True.
@@ -110,6 +111,10 @@ def RunSteps(api: RecipeApi,
     analyze_command.extend(['-id', str(properties.regression_id)])
   if properties.force:
     analyze_command.append('-force')
+  if properties.skip_pin_scan:
+    analyze_command.append('-skip-pin-scan')
+  elif properties.dry_run_pins:
+    analyze_command.append('-dry-run-pins')
 
   api.step(
       'analyze firmware regressions',
@@ -125,8 +130,8 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
     api: Recipe test API handle.
 
   Yields:
-    TestData instances covering production, staging sync/split-DB, and guard
-    error paths.
+    TestData instances covering production, pin-scan control flags, staging
+    sync/split-DB, and guard error paths.
   """
   yield api.test(
       'prod_default',
@@ -160,6 +165,46 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
           post_process.StepCommandEquals,
           'analyze firmware regressions',
           ['[START_DIR]/cipd/fw-bugs/fw-bugs', 'analyze'],
+      ),
+      api.post_process(post_process.StatusSuccess),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      'prod_dry_run_pins',
+      api.properties(
+          FirmwareBugsAnalyzerProperties(
+              cipd_ref='prod',
+              dry_run_pins=True,
+          )),
+      api.post_check(
+          post_process.StepCommandEquals,
+          'analyze firmware regressions',
+          [
+              '[START_DIR]/cipd/fw-bugs/fw-bugs',
+              'analyze',
+              '-dry-run-pins',
+          ],
+      ),
+      api.post_process(post_process.StatusSuccess),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      'prod_skip_pin_scan',
+      api.properties(
+          FirmwareBugsAnalyzerProperties(
+              cipd_ref='prod',
+              skip_pin_scan=True,
+          )),
+      api.post_check(
+          post_process.StepCommandEquals,
+          'analyze firmware regressions',
+          [
+              '[START_DIR]/cipd/fw-bugs/fw-bugs',
+              'analyze',
+              '-skip-pin-scan',
+          ],
       ),
       api.post_process(post_process.StatusSuccess),
       api.post_process(post_process.DropExpectation),
