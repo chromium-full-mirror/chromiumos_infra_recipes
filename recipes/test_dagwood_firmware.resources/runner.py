@@ -19,12 +19,14 @@ import html
 import http.client
 import io
 import json
+import math
 import os
 import re
 import ssl
 import struct
 import sys
 import tarfile
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -35,6 +37,22 @@ DAGWOOD_SERIAL_RE = re.compile(r"^\s*(?:dagwood-)?([0-9A-Fa-f]{24})\s*$")
 MANIFEST_HOST = "chromium.googlesource.com"
 MANIFEST_PROJECT = "chromiumos/manifest"
 MANIFEST_SNAPSHOT_REF = "refs/heads/snapshot"
+# Retry Gitiles snapshot lookups with linear backoff (5s, 10s) to ride out
+# transient HTTP 503 responses before failing the build.
+MANIFEST_FETCH_ATTEMPTS = 3
+MANIFEST_FETCH_BACKOFF_SECS = 5
+# ResultDB ResultSink enforces a hard 4096-byte UTF-8 limit on
+# TestResult.summary_html; exceeding it rejects the whole batch with HTTP 400.
+MAX_SUMMARY_HTML_BYTES = 4096
+# ResultDB caps FailureReason.primary_error_message at 1024 UTF-8 bytes.
+MAX_PRIMARY_ERROR_BYTES = 1024
+# ResultDB requires start_time + duration <= now + 10m0s. When start_time is
+# omitted and defaults to now, cap duration at 9m (540s) for a 1m safety margin.
+DEFAULT_MAX_DURATION_SECS = 540.0
+# Reject twister.json files whose mtime predates container start (with 5s
+# tolerance for filesystem timestamp rounding) so a failed container setup
+# cannot re-upload stale results from the persistent workspace.
+STALE_TWISTER_MTIME_SKEW_SECS = 5
 
 # Maps snapshot.xml <project path="..."> attributes to container paths.
 SNAPSHOT_REPO_MAP = {
@@ -66,7 +84,7 @@ def parse_args():
   parser.add_argument(
       "--skip-update",
       action="store_true",
-      help="Skip git pull (--update) on container startup",
+      help="Skip syncing workspace repos to manifest snapshot on startup",
   )
   parser.add_argument(
       "--skip-dagwood-firmware-update",
@@ -105,51 +123,64 @@ def fetch_manifest_snapshot(commit_or_ref=MANIFEST_SNAPSHOT_REF):
   """
   ref = commit_or_ref or MANIFEST_SNAPSHOT_REF
   base_url = f"https://{MANIFEST_HOST}/{MANIFEST_PROJECT}/+/{ref}"
-  try:
-    with urllib.request.urlopen(f"{base_url}?format=JSON", timeout=30) as resp:
-      raw = resp.read().decode("utf-8")
-    commit_data = json.loads(raw.lstrip(")]}'\n"))
-    commit_id = commit_data["commit"]
-    msg = commit_data.get("message", "")
-    m = re.search(
-        r"^Cr-Commit-Position:\s*refs/heads/\S+@\{#(\d+)\}",
-        msg,
-        re.M,
-    )
-    position = int(m.group(1)) if m else 0
+  last_err = None
+  for attempt in range(1, MANIFEST_FETCH_ATTEMPTS + 1):
+    try:
+      with urllib.request.urlopen(f"{base_url}?format=JSON",
+                                  timeout=30) as resp:
+        raw = resp.read().decode("utf-8")
+      commit_data = json.loads(raw.lstrip(")]}'\n"))
+      commit_id = commit_data["commit"]
+      msg = commit_data.get("message", "")
+      m = re.search(
+          r"^Cr-Commit-Position:\s*refs/heads/\S+@\{#(\d+)\}",
+          msg,
+          re.M,
+      )
+      position = int(m.group(1)) if m else 0
 
-    xml_url = (f"https://{MANIFEST_HOST}/{MANIFEST_PROJECT}/+/"
-               f"{commit_id}/snapshot.xml?format=TEXT")
-    with urllib.request.urlopen(xml_url, timeout=30) as resp:
-      xml_bytes = base64.b64decode(resp.read())
-    root = ET.fromstring(xml_bytes)
+      xml_url = (f"https://{MANIFEST_HOST}/{MANIFEST_PROJECT}/+/"
+                 f"{commit_id}/snapshot.xml?format=TEXT")
+      with urllib.request.urlopen(xml_url, timeout=30) as resp:
+        xml_bytes = base64.b64decode(resp.read())
+      root = ET.fromstring(xml_bytes)
 
-    repo_revisions = {}
-    for proj in root.findall("project"):
-      path = proj.attrib.get("path")
-      rev = proj.attrib.get("revision")
-      if path in SNAPSHOT_REPO_MAP and rev:
-        repo_revisions[SNAPSHOT_REPO_MAP[path]] = rev
+      repo_revisions = {}
+      for proj in root.findall("project"):
+        path = proj.attrib.get("path")
+        rev = proj.attrib.get("revision")
+        if path in SNAPSHOT_REPO_MAP and rev:
+          repo_revisions[SNAPSHOT_REPO_MAP[path]] = rev
 
-    manifest_commit = {
-        "host": MANIFEST_HOST,
-        "project": MANIFEST_PROJECT,
-        "ref": MANIFEST_SNAPSHOT_REF,
-        "id": commit_id,
-    }
-    if position:
-      manifest_commit["position"] = position
+      manifest_commit = {
+          "host": MANIFEST_HOST,
+          "project": MANIFEST_PROJECT,
+          "ref": MANIFEST_SNAPSHOT_REF,
+          "id": commit_id,
+      }
+      if position:
+        manifest_commit["position"] = position
 
-    print(f"[*] Resolved manifest snapshot: {commit_id} "
-          f"({len(repo_revisions)} workspace repos)")
-    return manifest_commit, repo_revisions
-  # pylint: disable=broad-exception-caught
-  except Exception as e:
-    print(
-        f"[!] Warning: Failed to fetch manifest snapshot ({ref}): {e}",
-        file=sys.stderr,
-    )
-    return None, {}
+      print(f"[*] Resolved manifest snapshot: {commit_id} "
+            f"({len(repo_revisions)} workspace repos)")
+      return manifest_commit, repo_revisions
+    # pylint: disable=broad-exception-caught
+    except Exception as e:
+      last_err = e
+      if attempt < MANIFEST_FETCH_ATTEMPTS:
+        # Linear backoff before retrying transient Gitiles/network failures.
+        print(
+            f"[!] Warning: Attempt {attempt}/{MANIFEST_FETCH_ATTEMPTS} "
+            f"failed to fetch manifest snapshot ({ref}): {e}; retrying...",
+            file=sys.stderr,
+        )
+        time.sleep(MANIFEST_FETCH_BACKOFF_SECS * attempt)
+
+  print(
+      f"[!] Warning: Failed to fetch manifest snapshot ({ref}): {last_err}",
+      file=sys.stderr,
+  )
+  return None, {}
 
 
 def get_docker_ssl_context():
@@ -200,7 +231,10 @@ def construct_test_cmd(args, board_id, repo_revisions=None):
   for extra in args.extra_args:
     cmd_parts.append(extra)
 
-  steps = []
+  steps = [
+      "rm -f /workspace/src/platform/ec/twister-out/twister.json "
+      "/workspace/twister-out/twister.json"
+  ]
   if repo_revisions and not args.skip_update:
     sync_cmds = []
     for repo_dir, rev in sorted(repo_revisions.items()):
@@ -248,8 +282,6 @@ def run_docker_container(args, ctx, board_id, repo_revisions=None):
 
   shell_cmd = construct_test_cmd(args, board_id, repo_revisions=repo_revisions)
   container_cmd = ["bash", "-c", shell_cmd]
-  if not args.skip_update and not repo_revisions:
-    container_cmd.insert(0, "--update")
 
   payload = {
       "Image": "ec-builder:latest",
@@ -281,6 +313,7 @@ def run_docker_container(args, ctx, board_id, repo_revisions=None):
 
   twister_bytes = None
   exit_code = 1
+  run_start_ts = time.time()
   try:
     conn.request("POST", f"/containers/{cid}/start")
     start_resp = conn.getresponse()
@@ -327,13 +360,22 @@ def run_docker_container(args, ctx, board_id, repo_revisions=None):
       with tarfile.open(fileobj=io.BytesIO(arch_resp.read())) as tf:
         for member in tf.getmembers():
           if member.name.endswith("twister.json"):
+            if (member.mtime and
+                member.mtime < run_start_ts - STALE_TWISTER_MTIME_SKEW_SECS):
+              print(
+                  f"[!] Ignoring stale twister.json from {path} "
+                  f"(mtime={member.mtime}, run_start={int(run_start_ts)})",
+                  file=sys.stderr,
+              )
+              continue
             extracted = tf.extractfile(member)
             if extracted:
               twister_bytes = extracted.read()
               print(
                   f"[*] Successfully extracted twister.json ({len(twister_bytes)} bytes) from container"
               )
-      break
+      if twister_bytes is not None:
+        break
 
   finally:
     print(f"[*] Cleaning up container {cid[:12]}...")
@@ -347,6 +389,150 @@ def run_docker_container(args, ctx, board_id, repo_revisions=None):
   return cid, exit_code, twister_bytes
 
 
+def truncate_utf8_bytes(text, max_bytes=MAX_PRIMARY_ERROR_BYTES):
+  """Truncates text so its UTF-8 encoding fits within max_bytes."""
+  if max_bytes <= 0:
+    return ""
+  encoded = text.encode("utf-8")
+  if len(encoded) <= max_bytes:
+    return text
+  # errors="ignore" drops any incomplete trailing multi-byte UTF-8 sequence.
+  return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _truncate_escaped_text(text, max_bytes, keep_tail=True):
+  """HTML-escapes text and truncates it to fit within max_bytes UTF-8 bytes."""
+  if max_bytes <= 0:
+    return ""
+  escaped = html.escape(text)
+  if len(escaped.encode("utf-8")) <= max_bytes:
+    return escaped
+
+  # Binary-search the longest character slice whose HTML-escaped UTF-8 encoding
+  # fits in the byte budget. Slicing raw characters before escaping avoids
+  # splitting multi-byte UTF-8 sequences or HTML entities (e.g. &lt;, &quot;).
+  marker = "... (truncated)\n" if keep_tail else "... (truncated)"
+  marker_bytes = len(marker.encode("utf-8"))
+  if max_bytes <= marker_bytes:
+    lo, hi = 0, len(text)
+    while lo < hi:
+      mid = (lo + hi + 1) // 2
+      candidate = html.escape(text[-mid:] if keep_tail else text[:mid])
+      if len(candidate.encode("utf-8")) <= max_bytes:
+        lo = mid
+      else:
+        hi = mid - 1
+    if lo == 0:
+      return ""
+    return html.escape(text[-lo:] if keep_tail else text[:lo])
+
+  budget = max_bytes - marker_bytes
+  lo, hi = 0, len(text)
+  while lo < hi:
+    mid = (lo + hi + 1) // 2
+    candidate = html.escape(text[-mid:] if keep_tail else text[:mid])
+    if len(candidate.encode("utf-8")) <= budget:
+      lo = mid
+    else:
+      hi = mid - 1
+  slice_text = (text[-lo:] if keep_tail else text[:lo]) if lo > 0 else ""
+  escaped_slice = html.escape(slice_text)
+  return (marker + escaped_slice) if keep_tail else (escaped_slice + marker)
+
+
+def build_summary_html(
+    status,
+    dur,
+    reason,
+    log_text,
+    max_bytes=MAX_SUMMARY_HTML_BYTES,
+):
+  """Builds a ResultDB summaryHtml string guaranteed to be <= max_bytes."""
+  prefix = ""
+  if reason:
+    prefix_overhead = len(b"<b>Reason:</b> <br>")
+    # Reserve at least 128 bytes for the body (<pre>...</pre> or <p>...</p>)
+    # so a verbose reason cannot crowd out the failure log completely.
+    reason_budget = max(0, max_bytes - prefix_overhead - 128)
+    escaped_reason = _truncate_escaped_text(reason, reason_budget,
+                                            keep_tail=False)
+    prefix = f"<b>Reason:</b> {escaped_reason}<br>"
+
+  remaining = max_bytes - len(prefix.encode("utf-8"))
+  if log_text:
+    tag_overhead = len(b"<pre></pre>")
+    if remaining > tag_overhead:
+      # Keep the tail of failure logs so pytest/ztest assertion summaries at
+      # the end of long tracebacks remain visible within the 4096-byte cap.
+      escaped_log = _truncate_escaped_text(log_text, remaining - tag_overhead,
+                                           keep_tail=True)
+      return f"{prefix}<pre>{escaped_log}</pre>"
+    return prefix
+
+  body = f"<p>Test {html.escape(str(status))} in {dur:.2f}s</p>"
+  if len(body.encode("utf-8")) <= remaining:
+    return prefix + body
+  return prefix
+
+
+def _parse_rfc3339_utc(ts_str):
+  """Parses an RFC3339 timestamp string into a UTC-aware datetime."""
+  if not ts_str:
+    return None
+  try:
+    normalized = ts_str[:-1] + "+00:00" if ts_str.endswith("Z") else ts_str
+    dt = datetime.fromisoformat(normalized)
+    if dt.tzinfo is None:
+      dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+  except ValueError:
+    return None
+
+
+def sanitize_duration(raw_dur, tc_name, start_dt=None, now_dt=None):
+  """Clamps execution duration so start_time + duration stays valid in ResultDB."""
+  try:
+    dur = float(raw_dur)
+  except (ValueError, TypeError):
+    return 0.0
+  if not math.isfinite(dur) or dur < 0.0:
+    return 0.0
+
+  if now_dt is None:
+    now_dt = datetime.now(timezone.utc)
+  # No single test can legitimately run longer than the container itself.
+  # Clamping to now - start_dt prevents bogus device-reported durations (e.g.
+  # EC timer wraps) from violating ResultDB's start_time + duration <= now + 10m
+  # validation check.
+  if start_dt is not None:
+    max_dur = max(0.0, (now_dt - start_dt).total_seconds())
+  else:
+    max_dur = DEFAULT_MAX_DURATION_SECS
+
+  if dur > max_dur:
+    print(
+        f"[!] Clamping bogus duration {dur:.3f}s -> {max_dur:.3f}s "
+        f"for {tc_name}",
+        file=sys.stderr,
+    )
+    return max_dur
+  return dur
+
+
+def _post_result_chunk(url, headers, chunk):
+  """Posts a batch of test results to ResultSink and returns the count posted."""
+  req = urllib.request.Request(
+      url,
+      data=json.dumps({
+          "testResults": chunk
+      }).encode("utf-8"),
+      headers=headers,
+  )
+  with urllib.request.urlopen(req) as resp:
+    resp.read()
+  return len(chunk)
+
+
 def report_results_to_resultdb(
     twister_bytes,
     start_time=None,
@@ -356,8 +542,10 @@ def report_results_to_resultdb(
     print("[*] No twister data to report to ResultDB.")
     return {"passed": 0, "failed": 0, "skipped": 0, "total": 0}
 
+  now_dt = datetime.now(timezone.utc)
+  start_dt = _parse_rfc3339_utc(start_time) if start_time else None
   if not start_time:
-    start_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    start_time = now_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
   bot_id = os.environ.get("SWARMING_BOT_ID", "")
 
@@ -436,22 +624,17 @@ def report_results_to_resultdb(
         expected = False
         failed += 1
 
-      try:
-        dur = float(tc.get("execution_time", 0.0))
-      except (ValueError, TypeError):
-        dur = 0.0
+      dur = sanitize_duration(
+          tc.get("execution_time", 0.0),
+          tc_name,
+          start_dt=start_dt,
+          now_dt=now_dt,
+      )
 
       # "reason" and "log" are only populated on test skips and failures.
       reason = tc.get("reason", "")
       log_text = tc.get("log", "")
-
-      if log_text:
-        summary = f"<pre>{html.escape(log_text)}</pre>"
-      else:
-        summary = f"<p>Test {st} in {dur:.2f}s</p>"
-
-      if reason:
-        summary = f"<b>Reason:</b> {html.escape(reason)}<br>" + summary
+      summary = build_summary_html(st, dur, reason, log_text)
 
       tags = [
           {
@@ -514,7 +697,8 @@ def report_results_to_resultdb(
       }
       if not expected:
         tr["failureReason"] = {
-            "primaryErrorMessage": (reason or log_text or "Test failed")[:1024]
+            "primaryErrorMessage":
+                truncate_utf8_bytes(reason or log_text or "Test failed")
         }
       test_results.append(tr)
 
@@ -543,21 +727,38 @@ def report_results_to_resultdb(
   total_reported = 0
   for i in range(0, len(test_results), chunk_size):
     chunk = test_results[i:i + chunk_size]
-    req = urllib.request.Request(
-        url,
-        data=json.dumps({
-            "testResults": chunk
-        }).encode("utf-8"),
-        headers=headers,
-    )
     try:
-      with urllib.request.urlopen(req) as resp:
-        resp.read()
-        total_reported += len(chunk)
+      total_reported += _post_result_chunk(url, headers, chunk)
     except urllib.error.HTTPError as e:
       err_body = e.read().decode("utf-8", errors="replace")
       print(f"[!] HTTP Error {e.code} posting to ResultDB ({url}): {err_body}",
             file=sys.stderr)
+      if e.code == 400 and len(chunk) > 1:
+        # ResultSink validates a ReportTestResults batch atomically: a single
+        # invalid entry rejects the entire chunk. Retry individually so only
+        # the offending test case is dropped and all valid results are kept.
+        print(
+            f"[*] Retrying {len(chunk)} test results individually after "
+            "HTTP 400...",
+            file=sys.stderr,
+        )
+        for tr in chunk:
+          try:
+            total_reported += _post_result_chunk(url, headers, [tr])
+          except urllib.error.HTTPError as item_err:
+            item_body = item_err.read().decode("utf-8", errors="replace")
+            print(
+                f"[!] Dropping invalid test result {tr.get('testId')!r} "
+                f"(HTTP {item_err.code}): {item_body}",
+                file=sys.stderr,
+            )
+          # pylint: disable=broad-exception-caught
+          except Exception as item_err:
+            print(
+                f"[!] Error posting test result {tr.get('testId')!r}: "
+                f"{item_err}",
+                file=sys.stderr,
+            )
     # pylint: disable=broad-exception-caught
     except Exception as e:
       print(f"[!] Error posting to ResultDB ({url}): {e}", file=sys.stderr)
@@ -590,20 +791,28 @@ def main():
     if not args.skip_update:
       manifest_commit, repo_revisions = fetch_manifest_snapshot(
           args.manifest_commit or MANIFEST_SNAPSHOT_REF)
-
-    board_id = resolve_board_id()
-    print(f"[*] Target Dagwood board ID: {board_id}")
-    start_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    _cid, exit_code, twister_bytes = run_docker_container(
-        args, ctx, board_id, repo_revisions=repo_revisions)
-    if twister_bytes:
-      stats = report_results_to_resultdb(
-          twister_bytes,
-          start_time=start_time,
-          builder_name=args.builder_name,
-      )
-      if stats.get("failed", 0) > 0 and exit_code == 0:
+      if not manifest_commit or not repo_revisions:
+        print(
+            "[!] Error: Failed to resolve manifest snapshot; aborting test "
+            "run instead of running against unpinned workspace revisions.",
+            file=sys.stderr,
+        )
         exit_code = 1
+
+    if exit_code == 0:
+      board_id = resolve_board_id()
+      print(f"[*] Target Dagwood board ID: {board_id}")
+      start_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+      _cid, exit_code, twister_bytes = run_docker_container(
+          args, ctx, board_id, repo_revisions=repo_revisions)
+      if twister_bytes:
+        stats = report_results_to_resultdb(
+            twister_bytes,
+            start_time=start_time,
+            builder_name=args.builder_name,
+        )
+        if stats.get("failed", 0) > 0 and exit_code == 0:
+          exit_code = 1
 
   if manifest_commit:
     stats["manifest_commit"] = manifest_commit

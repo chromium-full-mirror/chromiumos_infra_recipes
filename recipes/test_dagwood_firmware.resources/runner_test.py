@@ -6,12 +6,17 @@
 """Unit tests for test_dagwood_firmware.resources/runner.py."""
 
 import argparse
+import base64
+from datetime import datetime
+from datetime import timezone
 import io
 import json
 import os
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
+import urllib.error
 
 import runner
 
@@ -139,6 +144,7 @@ class RunnerTest(unittest.TestCase):
     self.assertEqual(create_call.args[:2], ("POST", "/containers/create"))
     payload = json.loads(create_call.kwargs["body"])
     self.assertNotIn("Env", payload)
+    self.assertEqual(payload["Cmd"][:2], ["bash", "-c"])
     self.assertEqual(
         payload["HostConfig"]["Binds"],
         [
@@ -295,6 +301,238 @@ class RunnerTest(unittest.TestCase):
 
       self.assertEqual(cm.exception.code, 1)
       mock_fetch.assert_not_called()
+      mock_docker.assert_not_called()
+      with open(out_json, "r", encoding="utf-8") as f:
+        stats = json.load(f)
+      self.assertEqual(
+          stats,
+          {
+              "passed": 0,
+              "failed": 0,
+              "skipped": 0,
+              "total": 0,
+              "exit_code": 1,
+          },
+      )
+
+  def test_build_summary_html_truncates_large_log_within_limit(self):
+    # Include HTML-escapable characters and multi-byte UTF-8 runes.
+    body = ("<line & \"quote\" \u2192 ok>\n" * 400) + "E Failed: KSI7 mismatch"
+    summary = runner.build_summary_html("failed", 1.5, "", body)
+    self.assertLessEqual(
+        len(summary.encode("utf-8")), runner.MAX_SUMMARY_HTML_BYTES)
+    self.assertTrue(summary.startswith("<pre>... (truncated)\n"))
+    self.assertTrue(summary.endswith("E Failed: KSI7 mismatch</pre>"))
+
+  def test_build_summary_html_truncates_large_reason_and_log(self):
+    reason = "R&D failure reason " * 400
+    log_text = "trace line <foo>\n" * 400
+    summary = runner.build_summary_html("failed", 2.0, reason, log_text)
+    self.assertLessEqual(
+        len(summary.encode("utf-8")), runner.MAX_SUMMARY_HTML_BYTES)
+    self.assertIn("<b>Reason:</b> ", summary)
+    self.assertTrue(summary.endswith("</pre>"))
+
+  def test_truncate_utf8_bytes_respects_multibyte_boundary(self):
+    # Each "\u2192" (arrow) is 3 UTF-8 bytes; 400 chars = 1200 bytes > 1024.
+    msg = "\u2192" * 400
+    truncated = runner.truncate_utf8_bytes(msg)
+    encoded = truncated.encode("utf-8")
+    self.assertLessEqual(len(encoded), runner.MAX_PRIMARY_ERROR_BYTES)
+    self.assertEqual(len(encoded), 1023)
+    self.assertEqual(truncated, "\u2192" * 341)
+
+  def test_sanitize_duration_clamps_bogus_and_invalid_values(self):
+    start_dt = datetime(2026, 12, 14, 7, 0, 0, tzinfo=timezone.utc)
+    now_dt = datetime(2026, 12, 14, 7, 12, 0, tzinfo=timezone.utc)
+    self.assertEqual(
+        runner.sanitize_duration("4097.117", "tickless", start_dt, now_dt),
+        720.0,
+    )
+    self.assertEqual(
+        runner.sanitize_duration("0.867", "tickless", start_dt, now_dt),
+        0.867,
+    )
+    self.assertEqual(
+        runner.sanitize_duration("-5.0", "neg", start_dt, now_dt),
+        0.0,
+    )
+    self.assertEqual(
+        runner.sanitize_duration("nan", "nan_case", start_dt, now_dt),
+        0.0,
+    )
+    self.assertEqual(
+        runner.sanitize_duration("inf", "inf_case", start_dt, now_dt),
+        0.0,
+    )
+    self.assertEqual(
+        runner.sanitize_duration("9999.0", "no_start", None, now_dt),
+        runner.DEFAULT_MAX_DURATION_SECS,
+    )
+
+  def test_report_results_retries_individually_on_http_400(self):
+    twister_payload = {
+        "testsuites": [{
+            "name":
+                "aic.i2c",
+            "platform":
+                "npcx9/npcx9m7f",
+            "testcases": [
+                {
+                    "identifier": "aic.i2c.bad_case",
+                    "execution_time": "1.0",
+                    "status": "failed",
+                },
+                {
+                    "identifier": "aic.i2c.good_case",
+                    "execution_time": "1.0",
+                    "status": "passed",
+                },
+            ],
+        }]
+    }
+    posted_ids = []
+
+    def fake_urlopen(req, **_kwargs):
+      body = json.loads(req.data.decode("utf-8"))
+      ids = [tr["testId"] for tr in body["testResults"]]
+      if "aic.i2c.bad_case" in ids:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            400,
+            "Bad Request",
+            {},
+            io.BytesIO(b"invalid test result"),
+        )
+      posted_ids.extend(ids)
+      resp = mock.MagicMock()
+      resp.read.return_value = b"{}"
+      resp.__enter__.return_value = resp
+      return resp
+
+    with mock.patch("runner.os.path.exists", return_value=True), \
+         mock.patch(
+             "builtins.open",
+             mock.mock_open(
+                 read_data=json.dumps({
+                     "result_sink": {
+                         "address": "127.0.0.1:12345",
+                         "auth_token": "tok",
+                     }
+                 })),
+         ), \
+         mock.patch("runner.urllib.request.urlopen", side_effect=fake_urlopen), \
+         mock.patch.dict(
+             "os.environ",
+             {"LUCI_CONTEXT": "/tmp/fake_luci_ctx.json"},
+             clear=True,
+         ):
+      stats = runner.report_results_to_resultdb(
+          json.dumps(twister_payload).encode("utf-8"),
+          start_time="2026-11-20T07:00:00.000000Z",
+      )
+
+    self.assertEqual(stats["total"], 2)
+    self.assertEqual(posted_ids, ["aic.i2c.good_case"])
+
+  def test_construct_test_cmd_cleans_stale_twister_json(self):
+    args = _make_args()
+    cmd = runner.construct_test_cmd(args, "36353831343251190031004D")
+    self.assertTrue(
+        cmd.startswith(
+            "rm -f /workspace/src/platform/ec/twister-out/twister.json "
+            "/workspace/twister-out/twister.json && "))
+
+  @mock.patch("runner.http.client.HTTPSConnection")
+  @mock.patch("runner.time.time", return_value=2000.0)
+  def test_run_docker_container_ignores_stale_twister_json(
+      self, _mock_time, mock_https_cls):
+    conn = mock.MagicMock()
+    mock_https_cls.return_value = conn
+
+    def make_tar(mtime, payload):
+      buf = io.BytesIO()
+      with tarfile.open(fileobj=buf, mode="w") as tf:
+        info = tarfile.TarInfo(name="twister.json")
+        info.size = len(payload)
+        info.mtime = mtime
+        tf.addfile(info, io.BytesIO(payload))
+      return buf.getvalue()
+
+    def make_resp(status=200, body=b""):
+      resp = mock.MagicMock()
+      resp.status = status
+      stream = io.BytesIO(body)
+      resp.read.side_effect = stream.read
+      return resp
+
+    stale_tar = make_tar(1000, b'{"testsuites": []}')
+    conn.getresponse.side_effect = [
+        make_resp(200,
+                  json.dumps({
+                      "Id": "abcdef1234567890"
+                  }).encode("utf-8")),
+        make_resp(204, b""),
+        make_resp(200, b""),
+        make_resp(200,
+                  json.dumps({
+                      "StatusCode": 1
+                  }).encode("utf-8")),
+        make_resp(200, stale_tar),
+        make_resp(404, b""),
+        make_resp(204, b""),
+    ]
+
+    args = _make_args()
+    _, exit_code, twister_bytes = runner.run_docker_container(
+        args, mock.Mock(), "36353831343251190032001A")
+    self.assertEqual(exit_code, 1)
+    self.assertIsNone(twister_bytes)
+
+  @mock.patch("runner.time.sleep")
+  def test_fetch_manifest_snapshot_retries_transient_503(self, mock_sleep):
+    commit_json = b")]}'\n" + json.dumps({
+        "commit": "deadbeef" * 5,
+        "message": "Snapshot\n\nCr-Commit-Position: refs/heads/snapshot@{#99}",
+    }).encode("utf-8")
+    xml_b64 = base64.b64encode(
+        b'<manifest><project path="src/platform/ec" revision="abc123"/>'
+        b"</manifest>")
+
+    call_count = {"n": 0}
+
+    def fake_urlopen(url, **_kwargs):
+      call_count["n"] += 1
+      if call_count["n"] == 1:
+        raise urllib.error.HTTPError(url, 503, "Service Unavailable", {},
+                                     io.BytesIO(b""))
+      resp = mock.MagicMock()
+      resp.read.return_value = commit_json if "format=JSON" in url else xml_b64
+      resp.__enter__.return_value = resp
+      return resp
+
+    with mock.patch("runner.urllib.request.urlopen", side_effect=fake_urlopen):
+      mc, revs = runner.fetch_manifest_snapshot()
+
+    self.assertEqual(mc["id"], "deadbeef" * 5)
+    self.assertEqual(mc["position"], 99)
+    self.assertEqual(revs, {"/workspace/src/platform/ec": "abc123"})
+    mock_sleep.assert_called_once_with(runner.MANIFEST_FETCH_BACKOFF_SECS)
+
+  def test_main_fails_when_manifest_snapshot_fetch_fails(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      out_json = os.path.join(tmpdir, "out.json")
+      args = _make_args(output_json=out_json)
+      with mock.patch("runner.parse_args", return_value=args), \
+           mock.patch("runner.get_docker_ssl_context",
+                      return_value=mock.Mock()), \
+           mock.patch("runner.fetch_manifest_snapshot",
+                      return_value=(None, {})), \
+           mock.patch("runner.run_docker_container") as mock_docker:
+        with self.assertRaises(SystemExit) as cm:
+          runner.main()
+
+      self.assertEqual(cm.exception.code, 1)
       mock_docker.assert_not_called()
       with open(out_json, "r", encoding="utf-8") as f:
         stats = json.load(f)
