@@ -810,10 +810,12 @@ def RunSteps(api, properties):
               else:
                 step.logs['debug'] += f'{metadata_path} does not exist\n'
 
-        # Publish files by board. Artifact types FIRMWARE_TARBALL,
-        # FIRMWARE_TARBALL_INFO, and FIRMWARE_TOKEN_DATABASE get written to
+        # Publish firmware tarballs by board. Artifact type FIRMWARE_TARBALL
+        # gets written to
         # gs://firmware-image-archive/{board}/{build.builder.builder}/{version}/artifact.
-        # If the file has no boards, omit the board dir.
+        # Boardless tarballs are written under _shared/.
+        # FIRMWARE_TARBALL_INFO and FIRMWARE_TOKEN_DATABASE remain in
+        # chromeos-image-archive only.
 
         if not api.cv.active and uploaded_artifacts:
           targets_by_board: Dict[str, Dict[str, List[str]]] = {}
@@ -824,24 +826,16 @@ def RunSteps(api, properties):
             # Go through all the files, and group by board.
             artifacts_by_board = collections.defaultdict(
                 lambda: collections.defaultdict(list))
-            for artifact_type in uploaded_artifacts.files_by_artifact.keys():
-              if artifact_type not in (
-                  'FIRMWARE_TARBALL',
-                  'FIRMWARE_TARBALL_INFO',
-                  'FIRMWARE_TOKEN_DATABASE',
-              ):
-                continue
-              for artifact_name in uploaded_artifacts.files_by_artifact[
-                  artifact_type]:
-                if artifact_name.startswith('configs/'):
-                  continue
-                file_metadata = metadata_by_name.get(artifact_name)
-                if file_metadata and file_metadata.board:
-                  for board in file_metadata.board:
-                    artifacts_by_board[board][artifact_type].append(
-                        artifact_name)
-                else:
-                  artifacts_by_board[None][artifact_type].append(artifact_name)
+            for artifact_name in uploaded_artifacts.files_by_artifact.get(
+                'FIRMWARE_TARBALL', []):
+              file_metadata = metadata_by_name.get(artifact_name)
+              if file_metadata and file_metadata.board:
+                for board in file_metadata.board:
+                  artifacts_by_board[board]['FIRMWARE_TARBALL'].append(
+                      artifact_name)
+              else:
+                artifacts_by_board[None]['FIRMWARE_TARBALL'].append(
+                    artifact_name)
 
             version = api.cros_version.version
             publish_builder_name = build.builder.builder
@@ -859,12 +853,10 @@ def RunSteps(api, properties):
             for (board, artifacts) in artifacts_by_board.items():
               if board:
                 publish_loc = f'{publish_bucket}/{board}/{publish_builder_name}/{version.platform_version}'
-              else:
-                publish_loc = f'{publish_bucket}/{publish_builder_name}/{version.platform_version}'
-              if board:
                 link_name = f'gs publish dir: {board}'
               else:
-                link_name = 'gs publish dir: NO BOARD'
+                publish_loc = f'{publish_bucket}/_shared/{publish_builder_name}/{version.platform_version}'
+                link_name = 'gs publish dir: _shared'
               link_value = (
                   'https://console.cloud.google.com/storage/browser/%s' %
                   publish_loc)
@@ -1241,7 +1233,9 @@ def GenTests(api):
                   'paths': [{
                       'location': common_pb2.Path.OUTSIDE,
                       'path': f'[CLEANUP]/artifacts_tmp_1/{obj.file_name}',
-                  } for obj in ZEPHYR_METADATA.objects],
+                  }
+                            for obj in ZEPHYR_METADATA.objects
+                            if obj.HasField('tarball_info')],
               },
               {
                   'artifactType':
@@ -3146,5 +3140,146 @@ def GenTests(api):
           '$chromeos/firmware_pointers': {
               'publish_builder_pointers': True,
           },
+      },
+  )
+
+  # Regression test for b/594867851: boardless FIRMWARE_TARBALL artifacts
+  # publish under _shared/<builder>/<version>/ instead of bucket root, while
+  # FIRMWARE_TARBALL_INFO and FIRMWARE_TOKEN_DATABASE stay in
+  # chromeos-image-archive only.
+  noboard_metadata = FirmwareArtifactInfo(objects=[
+      FirmwareArtifactInfo.ObjectInfo(
+          file_name='brox.EC.tar.bz2', tarball_info=FirmwareArtifactInfo
+          .TarballInfo(type='EC', board=['brox'])),
+      FirmwareArtifactInfo.ObjectInfo(
+          file_name='servo_v4.EC.tar.bz2',
+          tarball_info=FirmwareArtifactInfo.TarballInfo(type='EC')),
+      FirmwareArtifactInfo.ObjectInfo(
+          file_name='tokens.bin',
+          token_info=FirmwareArtifactInfo.TokenDatabaseInfo(type='EC')),
+  ])
+  noboard_artifacts = api.json.dumps({
+      'artifacts': {
+          'artifacts': [
+              {
+                  'artifactType':
+                      BuilderConfig.Artifacts.FIRMWARE_TARBALL_INFO,
+                  'location':
+                      common_pb2.PLATFORM_ZEPHYR,
+                  'paths': [{
+                      'location':
+                          common_pb2.Path.OUTSIDE,
+                      'path':
+                          '[CLEANUP]/artifacts_tmp_1/firmware_metadata.jsonpb',
+                  }],
+              },
+              {
+                  'artifactType':
+                      BuilderConfig.Artifacts.FIRMWARE_TARBALL,
+                  'location':
+                      common_pb2.PLATFORM_ZEPHYR,
+                  'paths': [{
+                      'location': common_pb2.Path.OUTSIDE,
+                      'path': f'[CLEANUP]/artifacts_tmp_1/{obj.file_name}',
+                  }
+                            for obj in noboard_metadata.objects
+                            if obj.HasField('tarball_info')],
+              },
+              {
+                  'artifactType':
+                      BuilderConfig.Artifacts.FIRMWARE_TOKEN_DATABASE,
+                  'location':
+                      common_pb2.PLATFORM_ZEPHYR,
+                  'paths': [{
+                      'location': common_pb2.Path.OUTSIDE,
+                      'path': '[CLEANUP]/artifacts_tmp_1/tokens.bin',
+                  }],
+              },
+          ],
+      },
+  })
+
+  def _check_noboard_publish(check, steps):
+    pub = steps['publish artifacts by board']
+    check('gs publish dir: brox' in pub.links)
+    check('gs publish dir: _shared' in pub.links)
+    check('gs publish dir: NO BOARD' not in pub.links)
+    check(pub.links['gs publish dir: _shared'].endswith(
+        '/firmware-image-archive/_shared/firmware-brox-16080.B/1234.56.0'))
+    cp_cmds = [
+        ' '.join(step.cmd)
+        for name, step in steps.items()
+        if name.startswith('publish artifacts by board.gsutil cp')
+    ]
+    check(len(cp_cmds) == 2)
+    check(
+        any('brox.EC.tar.bz2' in cmd and
+            'gs://firmware-image-archive/brox/firmware-brox-16080.B/1234.56.0/'
+            in cmd for cmd in cp_cmds))
+    check(
+        any('servo_v4.EC.tar.bz2' in cmd and
+            'gs://firmware-image-archive/_shared/firmware-brox-16080.B/1234.56.0/'
+            in cmd for cmd in cp_cmds))
+    for cmd in cp_cmds:
+      check('firmware_metadata.jsonpb' not in cmd)
+      check('tokens.bin' not in cmd)
+      check('gs://firmware-image-archive/firmware-brox-16080.B/' not in cmd)
+
+  yield test(
+      'noboard-shared-and-skip-metadata-tokens',
+      api.cros_infra_config.override_builder_configs_test_data(
+          json_format.Parse(
+              """{
+  "builderConfigs": [
+    {
+      "artifacts": {
+        "artifactsGsBucket": "chromeos-image-archive",
+        "artifactsInfo": {
+          "firmware": {
+            "outputArtifacts": [
+              {
+                "artifactTypes": [
+                  "FIRMWARE_TARBALL",
+                  "FIRMWARE_TARBALL_INFO",
+                  "FIRMWARE_TOKEN_DATABASE"
+                ],
+                "location": "PLATFORM_ZEPHYR"
+              }
+            ]
+          }
+        }
+      },
+      "general": {
+        "firmwareLocation": "PLATFORM_ZEPHYR"
+      },
+      "id": {
+        "bucket": "firmware",
+        "name": "firmware-brox-16080.B-branch",
+        "type": "POSTSUBMIT"
+      }
+    }
+  ]
+}""", BuilderConfigs()), step_name='checking attestation eligibility'),
+      api.cros_build_api.set_api_return(
+          'upload artifacts.call artifacts service', 'ArtifactsService/Get',
+          '{}'),
+      api.cros_build_api.set_api_return(
+          'upload artifacts', 'FirmwareService/BundleFirmwareArtifacts',
+          noboard_artifacts),
+      api.path.files_exist(api.path.cleanup_dir /
+                           'artifacts_tmp_1/firmware_metadata.jsonpb'),
+      api.step_data('reading metadata.read fw metadata',
+                    api.file.read_proto(noboard_metadata)),
+      api.post_check(_check_noboard_publish),
+      api.post_check(
+          post_process.LogDoesNotContain,
+          'publish firmware pointers',
+          'input',
+          ['_shared', 'servo_v4'],
+      ),
+      api.post_process(post_process.DropExpectation),
+      builder='firmware-brox-16080.B-branch',
+      input_properties={
+          'firmware_location': common_pb2.PLATFORM_ZEPHYR,
       },
   )

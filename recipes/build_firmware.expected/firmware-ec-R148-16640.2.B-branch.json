@@ -5474,7 +5474,7 @@
     "cmd": [],
     "name": "publish artifacts by board",
     "~followup_annotations": [
-      "@@@STEP_LINK@gs publish dir: NO BOARD@https://console.cloud.google.com/storage/browser/firmware-image-archive/firmware-ec-R148-16640.2.B/16640.2.39@@@",
+      "@@@STEP_LINK@gs publish dir: _shared@https://console.cloud.google.com/storage/browser/firmware-image-archive/_shared/firmware-ec-R148-16640.2.B/16640.2.39@@@",
       "@@@STEP_LINK@gs publish dir: corsola@https://console.cloud.google.com/storage/browser/firmware-image-archive/corsola/firmware-ec-R148-16640.2.B/16640.2.39@@@",
       "@@@STEP_LINK@gs publish dir: rex@https://console.cloud.google.com/storage/browser/firmware-image-archive/rex/firmware-ec-R148-16640.2.B/16640.2.39@@@"
     ]
@@ -5492,7 +5492,7 @@
       "-r",
       "gs://chromeos-image-archive/firmware-ec-R148-16640.2.B-branch/R148-16640.2.39-101-8945511751514863184/it8xxx2_evb.EC.16640.2.39.tar.bz2",
       "gs://chromeos-image-archive/firmware-ec-R148-16640.2.B-branch/R148-16640.2.39-101-8945511751514863184/it8xxx2_evb.EC_elf.16640.2.39.tar.bz2",
-      "gs://firmware-image-archive/firmware-ec-R148-16640.2.B/16640.2.39/"
+      "gs://firmware-image-archive/_shared/firmware-ec-R148-16640.2.B/16640.2.39/"
     ],
     "cwd": "[CLEANUP]/chromiumos_workspace",
     "infra_step": true,
@@ -5509,74 +5509,6 @@
       }
     },
     "name": "publish artifacts by board.gsutil cp",
-    "timeout": 900,
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@1@@@"
-    ]
-  },
-  {
-    "cmd": [
-      "python3",
-      "-u",
-      "RECIPE_MODULE[depot_tools::gsutil]/resources/gsutil_smart_retry.py",
-      "--",
-      "RECIPE_REPO[depot_tools]/gsutil.py",
-      "-m",
-      "----",
-      "cp",
-      "-r",
-      "gs://chromeos-image-archive/firmware-ec-R148-16640.2.B-branch/R148-16640.2.39-101-8945511751514863184/firmware_metadata.jsonpb",
-      "gs://firmware-image-archive/firmware-ec-R148-16640.2.B/16640.2.39/"
-    ],
-    "cwd": "[CLEANUP]/chromiumos_workspace",
-    "infra_step": true,
-    "luci_context": {
-      "realm": {
-        "name": "chromeos:postsubmit"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "publish artifacts by board.gsutil cp (2)",
-    "timeout": 900,
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@1@@@"
-    ]
-  },
-  {
-    "cmd": [
-      "python3",
-      "-u",
-      "RECIPE_MODULE[depot_tools::gsutil]/resources/gsutil_smart_retry.py",
-      "--",
-      "RECIPE_REPO[depot_tools]/gsutil.py",
-      "-m",
-      "----",
-      "cp",
-      "-r",
-      "gs://chromeos-image-archive/firmware-ec-R148-16640.2.B-branch/R148-16640.2.39-101-8945511751514863184/tokens.bin",
-      "gs://firmware-image-archive/firmware-ec-R148-16640.2.B/16640.2.39/"
-    ],
-    "cwd": "[CLEANUP]/chromiumos_workspace",
-    "infra_step": true,
-    "luci_context": {
-      "realm": {
-        "name": "chromeos:postsubmit"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "publish artifacts by board.gsutil cp (3)",
     "timeout": 900,
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@1@@@"
@@ -5611,7 +5543,7 @@
         "hostname": "rdbhost"
       }
     },
-    "name": "publish artifacts by board.gsutil cp (4)",
+    "name": "publish artifacts by board.gsutil cp (2)",
     "timeout": 900,
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@1@@@"
@@ -5646,7 +5578,7 @@
         "hostname": "rdbhost"
       }
     },
-    "name": "publish artifacts by board.gsutil cp (5)",
+    "name": "publish artifacts by board.gsutil cp (3)",
     "timeout": 900,
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@1@@@"

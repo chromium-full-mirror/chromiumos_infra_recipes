@@ -7033,8 +7033,7 @@
     "name": "publish artifacts by board",
     "~followup_annotations": [
       "@@@STEP_LINK@gs publish dir: brox@https://console.cloud.google.com/storage/browser/firmware-image-archive/brox/firmware-R126-15885.B/1234.56.0@@@",
-      "@@@STEP_LINK@gs publish dir: rex@https://console.cloud.google.com/storage/browser/firmware-image-archive/rex/firmware-R126-15885.B/1234.56.0@@@",
-      "@@@STEP_LINK@gs publish dir: NO BOARD@https://console.cloud.google.com/storage/browser/firmware-image-archive/firmware-R126-15885.B/1234.56.0@@@"
+      "@@@STEP_LINK@gs publish dir: rex@https://console.cloud.google.com/storage/browser/firmware-image-archive/rex/firmware-R126-15885.B/1234.56.0@@@"
     ]
   },
   {
@@ -7172,74 +7171,6 @@
       }
     },
     "name": "publish artifacts by board.gsutil cp (4)",
-    "timeout": 900,
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@1@@@"
-    ]
-  },
-  {
-    "cmd": [
-      "python3",
-      "-u",
-      "RECIPE_MODULE[depot_tools::gsutil]/resources/gsutil_smart_retry.py",
-      "--",
-      "RECIPE_REPO[depot_tools]/gsutil.py",
-      "-m",
-      "----",
-      "cp",
-      "-r",
-      "gs://chromeos-image-archive/firmware-R126-15885.B-branch/R99-1234.56.0-101-8945511751514863184/firmware_metadata.jsonpb",
-      "gs://firmware-image-archive/firmware-R126-15885.B/1234.56.0/"
-    ],
-    "cwd": "[CLEANUP]/chromiumos_workspace",
-    "infra_step": true,
-    "luci_context": {
-      "realm": {
-        "name": "chromeos:postsubmit"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "publish artifacts by board.gsutil cp (5)",
-    "timeout": 900,
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@1@@@"
-    ]
-  },
-  {
-    "cmd": [
-      "python3",
-      "-u",
-      "RECIPE_MODULE[depot_tools::gsutil]/resources/gsutil_smart_retry.py",
-      "--",
-      "RECIPE_REPO[depot_tools]/gsutil.py",
-      "-m",
-      "----",
-      "cp",
-      "-r",
-      "gs://chromeos-image-archive/firmware-R126-15885.B-branch/R99-1234.56.0-101-8945511751514863184/tokens.bin",
-      "gs://firmware-image-archive/firmware-R126-15885.B/1234.56.0/"
-    ],
-    "cwd": "[CLEANUP]/chromiumos_workspace",
-    "infra_step": true,
-    "luci_context": {
-      "realm": {
-        "name": "chromeos:postsubmit"
-      },
-      "resultdb": {
-        "current_invocation": {
-          "name": "invocations/build:8945511751514863184",
-          "update_token": "token"
-        },
-        "hostname": "rdbhost"
-      }
-    },
-    "name": "publish artifacts by board.gsutil cp (6)",
     "timeout": 900,
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@1@@@"
