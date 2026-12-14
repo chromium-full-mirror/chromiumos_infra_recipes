@@ -41,7 +41,12 @@ def RunSteps(api: recipe_api.RecipeApi):
       keyset_name=keyset_name,
       patterns=api.properties.get(
           "patterns",
-          ["firmware_*.vbpubk", "key_*.vbpubk", "*.keyblock"],
+          [
+              "firmware_*.vbpubk",
+              "key_*.vbpubk",
+              "*.keyblock",
+              "subdir/*.yaml",
+          ],
       ),
   )
 
@@ -60,6 +65,9 @@ def GenTests(api: recipe_test_api.RecipeTestApi):
               "key_pub.vbpubk",
               "other.txt",
               "pkcs11-config.yaml",
+              "subdir/ignored.txt",
+              "subdir/included.yaml",
+              "subdir/other_included.yaml",
           ]),
       ),
       api.post_check(
@@ -89,6 +97,27 @@ def GenTests(api: recipe_test_api.RecipeTestApi):
       api.post_check(
           post_process.MustRun,
           "copy finalized keys to release-keys.copy key_pub.vbpubk",
+      ),
+      api.post_check(
+          post_process.MustRun,
+          "copy finalized keys to release-keys.ensure release-keys dir subdir",
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "copy finalized keys to release-keys."
+          "ensure release-keys dir subdir (2)",
+      ),
+      api.post_check(
+          post_process.MustRun,
+          "copy finalized keys to release-keys.copy subdir/included.yaml",
+      ),
+      api.post_check(
+          post_process.MustRun,
+          "copy finalized keys to release-keys.copy subdir/other_included.yaml",
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "copy finalized keys to release-keys.copy subdir/ignored.txt",
       ),
       api.post_check(
           post_process.DoesNotRun,

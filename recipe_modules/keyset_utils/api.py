@@ -540,19 +540,23 @@ class KeysetUtilsApi(recipe_api.RecipeApi):
       work_keyset_dir: Working keyset directory with finalized artifacts.
       release_keys_path: Path to the local release-keys repository checkout.
       keyset_name: Target keyset directory name under keyset/public.
-      patterns: Filename or fnmatch glob patterns of artifacts to copy.
+      patterns: Relative path or fnmatch glob patterns of artifacts to copy.
     """
     if not patterns:
       raise StepFailure("`patterns` must be non-empty.")
 
     repo_keyset_dir = release_keys_path / "keyset/public" / keyset_name
     with self.m.step.nest("copy finalized keys to release-keys") as pres:
-      work_paths = self.m.file.listdir("list finalized keyset artifacts",
-                                       work_keyset_dir)
-      filenames = sorted(self.m.path.basename(p) for p in work_paths)
+      work_paths = self.m.file.listdir(
+          "list finalized keyset artifacts",
+          work_keyset_dir,
+          recursive=True,
+      )
+      rel_paths = sorted(
+          self.m.path.relpath(p, work_keyset_dir) for p in work_paths)
       to_copy = sorted({
-          name for pattern in patterns
-          for name in fnmatch.filter(filenames, pattern)
+          rel_path for pattern in patterns
+          for rel_path in fnmatch.filter(rel_paths, pattern)
       })
       if not to_copy:
         raise StepFailure(
@@ -560,9 +564,18 @@ class KeysetUtilsApi(recipe_api.RecipeApi):
 
       self.m.file.ensure_directory("ensure release-keys keyset dir",
                                    repo_keyset_dir)
-      for filename in to_copy:
-        self.m.file.copy(f"copy {filename}", work_keyset_dir / filename,
-                         repo_keyset_dir / filename)
+      for rel_path in to_copy:
+        dest_path = repo_keyset_dir / rel_path
+        if not self.m.path.isdir(dest_path.parent):
+          self.m.file.ensure_directory(
+              f"ensure release-keys dir {self.m.path.dirname(rel_path)}",
+              dest_path.parent,
+          )
+        self.m.file.copy(
+            f"copy {rel_path}",
+            work_keyset_dir / rel_path,
+            dest_path,
+        )
 
       pres.step_text = f"copied {len(to_copy)} artifact(s)"
       pres.logs["copied_artifacts"] = to_copy
