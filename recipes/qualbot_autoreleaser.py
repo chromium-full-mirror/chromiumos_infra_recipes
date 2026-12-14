@@ -48,8 +48,27 @@ STAGING_GATE_BUILDERS = (
     "staging-qualbot-pipeline",
     "staging-qualbot-pipeline-e2e",
 )
+# Multi-run staging builders that run frequently enough to tolerate an isolated
+# transient failure once subsequent runs recover.
+# Maps builder name -> (max_failures, min_builds, min_trailing_passes).
+FLAKE_TOLERANT_STAGING_BUILDERS = {
+    "staging-qualbot-pipeline-e2e": (1, 3, 2),
+}
 BIGQUERY_PROJECT = "firmware-bigquery"
 _HEX_CHARS = frozenset("0123456789abcdef")
+
+
+def _is_tolerated_flake(builder_name, sorted_builds, failed_builds):
+  """Returns whether failed_builds represents an isolated recovered flake."""
+  policy = FLAKE_TOLERANT_STAGING_BUILDERS.get(builder_name)
+  if not policy:
+    return False
+  max_failures, min_builds, min_trailing_passes = policy
+  trailing_ok = (not min_trailing_passes or
+                 all(b.status == bb_common.SUCCESS
+                     for b in sorted_builds[-min_trailing_passes:]))
+  return (len(failed_builds) <= max_failures and
+          len(sorted_builds) >= min_builds and trailing_ok)
 
 
 def RunSteps(api: RecipeApi, properties: QualbotAutoreleaserProperties):
@@ -129,8 +148,10 @@ def _promote_prod(
           f"ref_ts: {ref_ts}, now_ts: {now_ts}, soak_start_ts: {start_ts}",
       ]
       try:
+        gate_errors = []
         missing_builders = []
         failed_builds_by_builder = {}
+        tolerated_flakes = []
 
         # Query completed scheduled staging pipeline runs in the soak window for
         # each required staging builder, excluding ad-hoc or CL tryjob runs via
@@ -156,35 +177,54 @@ def _promote_prod(
               ),
               step_name=f"search {builder_name} builds",
           )
-          log_lines.append(f"considered {builder_name} builds ({len(builds)}):")
-          for b in builds:
+          # Sort chronologically (oldest -> newest). Buildbucket v2 build IDs
+          # decrease over time, so negate b.id to break equal-timestamp ties
+          # with newer (smaller-ID) builds last.
+          sorted_builds = sorted(
+              builds,
+              key=lambda b: (b.create_time.ToNanoseconds(), -b.id),
+          )
+          log_lines.append(
+              f"considered {builder_name} builds ({len(sorted_builds)}):")
+          for b in sorted_builds:
             status_name = bb_common.Status.Name(b.status)
             log_lines.append(f"  - build {b.id}: {status_name} "
                              f"(https://ci.chromium.org/b/{b.id})")
             pres.links[f"{builder_name} {b.id} ({status_name})"] = (
                 f"https://ci.chromium.org/b/{b.id}")
-          if not builds:
+          if not sorted_builds:
             missing_builders.append(builder_name)
-          failed = [b for b in builds if b.status != bb_common.SUCCESS]
+          failed = [b for b in sorted_builds if b.status != bb_common.SUCCESS]
           if failed:
-            failed_builds_by_builder[builder_name] = failed
+            if _is_tolerated_flake(builder_name, sorted_builds, failed):
+              failed_ids = ", ".join(str(b.id) for b in failed)
+              passed_count = len(sorted_builds) - len(failed)
+              log_lines.append(
+                  f"  NOTE: tolerated isolated recovered failure for "
+                  f"{builder_name}: {failed_ids} "
+                  f"({passed_count}/{len(sorted_builds)} passed)")
+              tolerated_flakes.append(
+                  f"{builder_name} ({failed_ids}; "
+                  f"{passed_count}/{len(sorted_builds)} passed)")
+            else:
+              failed_builds_by_builder[builder_name] = failed
 
-        # Require at least one completed staging soak run per builder and that
-        # all succeeded.
         if missing_builders:
           missing_str = ", ".join(missing_builders)
-          raise api.step.StepFailure(
+          gate_errors.append(
               f"No completed builds found for [{missing_str}] since "
               "staging ref update.")
         if failed_builds_by_builder:
           details = "; ".join(
               f"{b_name} ({', '.join(str(b.id) for b in failed)})"
               for b_name, failed in failed_builds_by_builder.items())
-          raise api.step.StepFailure(
+          gate_errors.append(
               f"Staging health gate failed: non-passing builds for {details}.")
 
         # Verify that all configured staging canary test efforts for the
-        # candidate git_revision completed and passed in BigQuery.
+        # candidate git_revision completed and passed in BigQuery. Always
+        # evaluate this gate even if the builder health gate failed so
+        # 'soak gate summary' reports full promotion readiness in one place.
         commit_sha = next(
             (t.tag.split(":", 1)[1].lower()
              for t in desc.tags
@@ -193,182 +233,210 @@ def _promote_prod(
         )
         if (not commit_sha or not (12 <= len(commit_sha) <= 40) or
             not all(c in _HEX_CHARS for c in commit_sha)):
-          raise api.step.StepFailure(
+          gate_errors.append(
               "Missing or invalid git_revision tag on CIPD package "
               f"{DEFAULT_CIPD_PACKAGE}@{source_ref}")
-        short_sha = commit_sha[:12]
-        log_lines.append(f"staging git_revision: {commit_sha} ({short_sha})")
+        else:
+          short_sha = commit_sha[:12]
+          log_lines.append(f"staging git_revision: {commit_sha} ({short_sha})")
 
-        repo_dir = api.path.start_dir.joinpath("fw_qual_automation")
-        api.git.clone(FW_QUAL_REPO_URL, target_path=repo_dir)
-        with api.context(cwd=repo_dir):
-          api.git.checkout(commit_sha, force=True)
+          try:
+            repo_dir = api.path.start_dir.joinpath("fw_qual_automation")
+            api.git.clone(FW_QUAL_REPO_URL, target_path=repo_dir)
+            with api.context(cwd=repo_dir):
+              api.git.checkout(commit_sha, force=True)
 
-        targets_step = api.step(
-            "list expected staging canary targets",
-            [
-                "vpython3",
-                "-vpython-spec",
-                repo_dir.joinpath(".vpython3"),
-                api.resource("list_canary_targets.py"),
-                repo_dir,
-            ],
-            stdout=api.json.output(),
-            infra_step=True,
-        )
-        expected_targets = [(t["board"], t["model"], t["test_plan"])
-                            for t in (targets_step.stdout or [])]
-        if not expected_targets:
-          raise api.step.StepFailure(
-              "Staging canary gate failed: no canary targets configured in "
-              f"builder_configs/staging/*.txtpb at {short_sha}.")
+            targets_step = api.step(
+                "list expected staging canary targets",
+                [
+                    "vpython3",
+                    "-vpython-spec",
+                    repo_dir.joinpath(".vpython3"),
+                    api.resource("list_canary_targets.py"),
+                    repo_dir,
+                ],
+                stdout=api.json.output(),
+                infra_step=True,
+            )
+            expected_targets = [(t["board"], t["model"], t["test_plan"])
+                                for t in (targets_step.stdout or [])]
+            if not expected_targets:
+              gate_errors.append(
+                  "Staging canary gate failed: no canary targets configured in "
+                  f"builder_configs/staging/*.txtpb at {short_sha}.")
+            else:
+              sql = (
+                  "SELECT id, board, model, test_plan, test_effort_name, "
+                  "overall_result, CAST(testing_complete AS STRING) AS "
+                  "testing_complete, lifecycle_state, scheduler_state, "
+                  "ARRAY_TO_STRING(next_test_plans, ',') AS next_test_plans, "
+                  "CAST(IFNULL(action_required_test_count, 0) AS STRING) AS "
+                  "action_required_test_count, "
+                  "IFNULL(diagnostic_state, '') AS diagnostic_state, "
+                  "user_request_id "
+                  f"FROM `{BIGQUERY_PROJECT}.auto_qual_staging."
+                  "test_effort_summary` "
+                  "WHERE REGEXP_CONTAINS(user_request_id, "
+                  r"CONCAT(r'^staging-canary-\d{4}-\d{2}-\d{2}-', @short_sha, "
+                  r"r'[0-9a-f]*$')) "
+                  "QUALIFY DENSE_RANK() OVER ("
+                  "PARTITION BY board, model, test_plan "
+                  "ORDER BY user_request_id DESC) = 1 "
+                  "ORDER BY board, model, test_plan, request_date DESC, id DESC"
+              )
+              bq_step = api.step(
+                  "query staging canary results",
+                  [
+                      "vpython3",
+                      "-vpython-spec",
+                      repo_dir.joinpath(".vpython3"),
+                      api.resource("query_bq.py"),
+                      "--project",
+                      BIGQUERY_PROJECT,
+                      "--param",
+                      f"short_sha={short_sha}",
+                      "--sql",
+                      sql,
+                  ],
+                  stdout=api.json.output(),
+                  infra_step=True,
+              )
+              rows = bq_step.stdout or []
 
-        sql = (
-            "SELECT id, board, model, test_plan, test_effort_name, "
-            "overall_result, CAST(testing_complete AS STRING) AS "
-            "testing_complete, lifecycle_state, scheduler_state, "
-            "ARRAY_TO_STRING(next_test_plans, ',') AS next_test_plans, "
-            "CAST(IFNULL(action_required_test_count, 0) AS STRING) AS "
-            "action_required_test_count, "
-            "IFNULL(diagnostic_state, '') AS diagnostic_state, user_request_id "
-            f"FROM `{BIGQUERY_PROJECT}.auto_qual_staging.test_effort_summary` "
-            "WHERE REGEXP_CONTAINS(user_request_id, "
-            r"CONCAT(r'^staging-canary-\d{4}-\d{2}-\d{2}-', @short_sha, "
-            r"r'[0-9a-f]*$')) "
-            "QUALIFY DENSE_RANK() OVER ("
-            "PARTITION BY board, model, test_plan "
-            "ORDER BY user_request_id DESC) = 1 "
-            "ORDER BY board, model, test_plan, request_date DESC, id DESC")
-        bq_step = api.step(
-            "query staging canary results",
-            [
-                "vpython3",
-                "-vpython-spec",
-                repo_dir.joinpath(".vpython3"),
-                api.resource("query_bq.py"),
-                "--project",
-                BIGQUERY_PROJECT,
-                "--param",
-                f"short_sha={short_sha}",
-                "--sql",
-                sql,
-            ],
-            stdout=api.json.output(),
-            infra_step=True,
-        )
-        rows = bq_step.stdout or []
+              all_targets = list(expected_targets)
+              raw_rows_by_target = {}
+              for row in rows:
+                board = row.get("board") or ""
+                model = row.get("model") or ""
+                test_plan = row.get("test_plan") or ""
+                key = (board, model, test_plan)
+                raw_rows_by_target.setdefault(key, []).append(row)
+                if key not in all_targets:
+                  all_targets.append(key)
 
-        all_targets = list(expected_targets)
-        raw_rows_by_target = {}
-        for row in rows:
-          board = row.get("board") or ""
-          model = row.get("model") or ""
-          test_plan = row.get("test_plan") or ""
-          key = (board, model, test_plan)
-          raw_rows_by_target.setdefault(key, []).append(row)
-          if key not in all_targets:
-            all_targets.append(key)
+              # Evaluate only the newest user_request_id (latest day) per
+              # target, and require any follow-on stage to match at least its
+              # parent stage's user_request_id so a prior day's stage-2 pass
+              # cannot satisfy an in-flight next-day multi-stage run.
+              rows_by_target = {}
+              min_req_id_by_target = {}
+              for key, target_rows in raw_rows_by_target.items():
+                latest_req_id = max(
+                    (r.get("user_request_id") or "") for r in target_rows)
+                latest_rows = [
+                    r for r in target_rows
+                    if (r.get("user_request_id") or "") == latest_req_id
+                ]
+                rows_by_target[key] = latest_rows
+                board, model, _ = key
+                for row in latest_rows:
+                  for next_plan in (row.get("next_test_plans") or
+                                    "").split(","):
+                    if next_plan:
+                      next_key = (board, model, next_plan)
+                      if next_key not in all_targets:
+                        all_targets.append(next_key)
+                      min_req_id_by_target[next_key] = max(
+                          min_req_id_by_target.get(next_key, ""), latest_req_id)
 
-        # Evaluate only the newest user_request_id (latest day) per target, and
-        # require any follow-on stage to match at least its parent stage's
-        # user_request_id so a prior day's stage-2 pass cannot satisfy an
-        # in-flight next-day multi-stage run.
-        rows_by_target = {}
-        min_req_id_by_target = {}
-        for key, target_rows in raw_rows_by_target.items():
-          latest_req_id = max(
-              (r.get("user_request_id") or "") for r in target_rows)
-          latest_rows = [
-              r for r in target_rows
-              if (r.get("user_request_id") or "") == latest_req_id
-          ]
-          rows_by_target[key] = latest_rows
-          board, model, _ = key
-          for row in latest_rows:
-            for next_plan in (row.get("next_test_plans") or "").split(","):
-              if next_plan:
-                next_key = (board, model, next_plan)
-                if next_key not in all_targets:
-                  all_targets.append(next_key)
-                min_req_id_by_target[next_key] = max(
-                    min_req_id_by_target.get(next_key, ""), latest_req_id)
+              log_lines.append(f"staging canary targets ({len(all_targets)}), "
+                               f"BigQuery rows ({len(rows)}):")
+              missing_canaries = []
+              failed_canaries = []
+              for board, model, test_plan in all_targets:
+                target_label = f"{board}/{model} ({test_plan})"
+                key = (board, model, test_plan)
+                min_req_id = min_req_id_by_target.get(key, "")
+                target_rows = [
+                    r for r in rows_by_target.get(key, [])
+                    if (r.get("user_request_id") or "") >= min_req_id
+                ]
+                if not target_rows:
+                  log_lines.append(f"  - {target_label}: MISSING")
+                  missing_canaries.append(target_label)
+                  continue
 
-        log_lines.append(f"staging canary targets ({len(all_targets)}), "
-                         f"BigQuery rows ({len(rows)}):")
-        missing_canaries = []
-        failed_canaries = []
-        for board, model, test_plan in all_targets:
-          target_label = f"{board}/{model} ({test_plan})"
-          key = (board, model, test_plan)
-          min_req_id = min_req_id_by_target.get(key, "")
-          target_rows = [
-              r for r in rows_by_target.get(key, [])
-              if (r.get("user_request_id") or "") >= min_req_id
-          ]
-          if not target_rows:
-            log_lines.append(f"  - {target_label}: MISSING")
-            missing_canaries.append(target_label)
-            continue
+                has_terminal_pass = False
+                failed_row_details = []
+                for row in target_rows:
+                  overall_result = row.get("overall_result") or ""
+                  testing_complete = (
+                      str(row.get("testing_complete")).lower() == "true")
+                  lifecycle_state = row.get("lifecycle_state") or ""
+                  scheduler_state = row.get("scheduler_state") or ""
+                  diagnostic_state = row.get("diagnostic_state") or ""
+                  action_required = int(
+                      row.get("action_required_test_count") or 0)
+                  effort_name = row.get("test_effort_name")
+                  log_lines.append(
+                      f"  - {target_label}: {effort_name} "
+                      f"(overall_result={overall_result}, "
+                      f"testing_complete={testing_complete}, "
+                      f"lifecycle_state={lifecycle_state}, "
+                      f"scheduler_state={scheduler_state}, "
+                      f"diagnostic_state={diagnostic_state}, "
+                      f"action_required_test_count={action_required})")
+                  # Require strict overall_result == "PASS" on completed canary
+                  # rows: waived test failures already roll up to "PASS" in
+                  # TestStatusAnalyzer, whereas "TEST_NA" means zero required
+                  # boot tests executed (and "WARN" is not an effort-level
+                  # terminal pass).
+                  is_failed_row = (
+                      overall_result in ("FAIL", "TIMED_OUT") or
+                      lifecycle_state in ("ACTION_REQUIRED", "CANCELLED") or
+                      action_required > 0 or
+                      diagnostic_state not in ("", "NOT_APPLICABLE") or
+                      (testing_complete and overall_result != "PASS"))
+                  if is_failed_row:
+                    failed_row_details.append(
+                        f"{target_label} [overall_result={overall_result}, "
+                        f"lifecycle_state={lifecycle_state}, "
+                        f"diagnostic_state={diagnostic_state}]")
+                  elif (testing_complete and overall_result == "PASS" and
+                        ((lifecycle_state == "COMPLETE" and
+                          scheduler_state == "COMPLETE") or
+                         lifecycle_state == "FOLLOW_ON_STAGE")):
+                    has_terminal_pass = True
 
-          has_terminal_pass = False
-          failed_row_details = []
-          for row in target_rows:
-            overall_result = row.get("overall_result") or ""
-            testing_complete = (
-                str(row.get("testing_complete")).lower() == "true")
-            lifecycle_state = row.get("lifecycle_state") or ""
-            scheduler_state = row.get("scheduler_state") or ""
-            diagnostic_state = row.get("diagnostic_state") or ""
-            action_required = int(row.get("action_required_test_count") or 0)
-            effort_name = row.get("test_effort_name")
-            log_lines.append(f"  - {target_label}: {effort_name} "
-                             f"(overall_result={overall_result}, "
-                             f"testing_complete={testing_complete}, "
-                             f"lifecycle_state={lifecycle_state}, "
-                             f"scheduler_state={scheduler_state}, "
-                             f"diagnostic_state={diagnostic_state}, "
-                             f"action_required_test_count={action_required})")
-            # Require strict overall_result == "PASS" on completed canary rows:
-            # waived test failures already roll up to "PASS" in
-            # TestStatusAnalyzer, whereas "TEST_NA" means zero required boot
-            # tests executed (and "WARN" is not an effort-level terminal pass).
-            is_failed_row = (
-                overall_result in ("FAIL", "TIMED_OUT") or
-                lifecycle_state in ("ACTION_REQUIRED", "CANCELLED") or
-                action_required > 0 or
-                diagnostic_state not in ("", "NOT_APPLICABLE") or
-                (testing_complete and overall_result != "PASS"))
-            if is_failed_row:
-              failed_row_details.append(
-                  f"{target_label} [overall_result={overall_result}, "
-                  f"lifecycle_state={lifecycle_state}, "
-                  f"diagnostic_state={diagnostic_state}]")
-            elif (testing_complete and overall_result == "PASS" and
-                  ((lifecycle_state == "COMPLETE" and scheduler_state
-                    == "COMPLETE") or lifecycle_state == "FOLLOW_ON_STAGE")):
-              has_terminal_pass = True
+                if failed_row_details:
+                  failed_canaries.append(failed_row_details[0])
+                elif not has_terminal_pass:
+                  r0 = target_rows[0]
+                  failed_canaries.append(
+                      f"{target_label} "
+                      f"[overall_result={r0.get('overall_result')}, "
+                      f"lifecycle_state={r0.get('lifecycle_state')}, "
+                      f"scheduler_state={r0.get('scheduler_state')}]")
 
-          if failed_row_details:
-            failed_canaries.append(failed_row_details[0])
-          elif not has_terminal_pass:
-            r0 = target_rows[0]
-            failed_canaries.append(
-                f"{target_label} [overall_result={r0.get('overall_result')}, "
-                f"lifecycle_state={r0.get('lifecycle_state')}, "
-                f"scheduler_state={r0.get('scheduler_state')}]")
+              canary_errors = []
+              if missing_canaries:
+                canary_errors.append("missing canary test efforts: "
+                                     f"{', '.join(missing_canaries)}")
+              if failed_canaries:
+                canary_errors.append("non-passing canary test efforts: "
+                                     f"{'; '.join(failed_canaries)}")
+              if canary_errors:
+                gate_errors.append(
+                    f"Staging canary gate failed for git_revision {short_sha}: "
+                    f"{' | '.join(canary_errors)}.")
+          except api.step.StepFailure as e:
+            if gate_errors:
+              gate_errors.append(
+                  f"Staging canary gate could not be evaluated: {e.reason}")
+            else:
+              raise
 
-        canary_errors = []
-        if missing_canaries:
-          canary_errors.append(
-              f"missing canary test efforts: {', '.join(missing_canaries)}")
-        if failed_canaries:
-          canary_errors.append(
-              f"non-passing canary test efforts: {'; '.join(failed_canaries)}")
-        if canary_errors:
-          raise api.step.StepFailure(
-              f"Staging canary gate failed for git_revision {short_sha}: "
-              f"{' | '.join(canary_errors)}.")
+        if gate_errors:
+          raise api.step.StepFailure(" ".join(gate_errors))
+
+        if tolerated_flakes:
+          pres.step_text = ("Soak gate passed with tolerated isolated "
+                            f"flake(s): {'; '.join(tolerated_flakes)}")
       finally:
+        if gate_errors:
+          log_lines.append("gate errors:")
+          for err in gate_errors:
+            log_lines.append(f"  - {err}")
         pres.logs["soak gate summary"] = log_lines
 
     # Point target_ref ('prod') to the verified staging CIPD instance.
@@ -381,6 +449,12 @@ def _promote_prod(
 
 
 def GenTests(api: RecipeTestApi):
+
+  def make_build(build_id, status, create_ts):
+    b = api.buildbucket.ci_build_message(build_id=build_id, status=status)
+    b.create_time.FromSeconds(create_ts)
+    return b
+
   valid_sha = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
   staging_cipd_describe = api.step_data(
       f"promote prod cipd ref.cipd describe {DEFAULT_CIPD_PACKAGE}",
@@ -645,6 +719,22 @@ def GenTests(api: RecipeTestApi):
           [],
           step_name="promote prod cipd ref.search staging-qualbot-pipeline-e2e builds",
       ),
+      api.step_data(
+          "promote prod cipd ref.list expected staging canary targets",
+          stdout=api.json.output(expected_canary_targets),
+      ),
+      api.step_data(
+          "promote prod cipd ref.query staging canary results",
+          stdout=api.json.output(passing_canary_results),
+      ),
+      api.post_check(
+          post_process.MustRun,
+          "promote prod cipd ref.query staging canary results",
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          "No completed builds found for \\[staging-qualbot-pipeline-e2e\\]",
+      ),
       api.post_check(
           post_process.DoesNotRun,
           "promote prod cipd ref.cipd set-ref chromiumos/infra/cros_test_runner/fw_qual_automation",
@@ -666,10 +756,27 @@ def GenTests(api: RecipeTestApi):
       ),
       api.buildbucket.simulated_search_results(
           [
-              api.buildbucket.ci_build_message(status="SUCCESS"),
-              api.buildbucket.ci_build_message(status="FAILURE"),
+              make_build(202, "FAILURE", 200),
+              make_build(201, "SUCCESS", 100),
           ],
           step_name="promote prod cipd ref.search staging-qualbot-pipeline-e2e builds",
+      ),
+      api.step_data(
+          "promote prod cipd ref.list expected staging canary targets",
+          stdout=api.json.output(expected_canary_targets),
+      ),
+      api.step_data(
+          "promote prod cipd ref.query staging canary results",
+          stdout=api.json.output(passing_canary_results),
+      ),
+      api.post_check(
+          post_process.MustRun,
+          "promote prod cipd ref.query staging canary results",
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          "Staging health gate failed: non-passing builds for "
+          "staging-qualbot-pipeline-e2e \\(202\\)",
       ),
       api.post_check(
           post_process.DoesNotRun,
@@ -677,6 +784,347 @@ def GenTests(api: RecipeTestApi):
       ),
       api.post_process(post_process.DropExpectation),
       status="FAILURE",
+  )
+
+  yield api.test(
+      "promote_prod_isolated_recovered_e2e_flake",
+      api.properties(
+          QualbotAutoreleaserProperties(
+              stage=QualbotAutoreleaserProperties.STAGE_PROD,
+          )),
+      staging_cipd_describe,
+      api.buildbucket.simulated_search_results(
+          [make_build(101, "SUCCESS", 100)],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline builds",
+      ),
+      # Returned newest-first (as Buildbucket does) to verify chronological sort.
+      api.buildbucket.simulated_search_results(
+          [
+              make_build(204, "SUCCESS", 400),
+              make_build(203, "SUCCESS", 300),
+              make_build(202, "FAILURE", 200),
+              make_build(201, "SUCCESS", 100),
+          ],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline-e2e builds",
+      ),
+      api.step_data(
+          "promote prod cipd ref.list expected staging canary targets",
+          stdout=api.json.output(expected_canary_targets),
+      ),
+      api.step_data(
+          "promote prod cipd ref.query staging canary results",
+          stdout=api.json.output(passing_canary_results),
+      ),
+      api.post_check(
+          post_process.StepTextContains,
+          "promote prod cipd ref",
+          [
+              "Soak gate passed with tolerated isolated flake(s):",
+              "staging-qualbot-pipeline-e2e (202; 3/4 passed)",
+          ],
+      ),
+      api.post_check(
+          post_process.LogContains,
+          "promote prod cipd ref",
+          "soak gate summary",
+          [
+              "NOTE: tolerated isolated recovered failure for "
+              "staging-qualbot-pipeline-e2e: 202 (3/4 passed)",
+          ],
+      ),
+      api.post_check(
+          post_process.StepCommandContains,
+          "promote prod cipd ref.cipd set-ref chromiumos/infra/cros_test_runner/fw_qual_automation",
+          ["-ref", "prod"],
+      ),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "promote_prod_unrecovered_e2e_flake",
+      api.properties(
+          QualbotAutoreleaserProperties(
+              stage=QualbotAutoreleaserProperties.STAGE_PROD,
+          )),
+      staging_cipd_describe,
+      api.buildbucket.simulated_search_results(
+          [make_build(101, "SUCCESS", 100)],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline builds",
+      ),
+      # Only 1 trailing pass after failure (requires 2).
+      api.buildbucket.simulated_search_results(
+          [
+              make_build(203, "SUCCESS", 300),
+              make_build(202, "FAILURE", 200),
+              make_build(201, "SUCCESS", 100),
+          ],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline-e2e builds",
+      ),
+      api.step_data(
+          "promote prod cipd ref.list expected staging canary targets",
+          stdout=api.json.output(expected_canary_targets),
+      ),
+      api.step_data(
+          "promote prod cipd ref.query staging canary results",
+          stdout=api.json.output(passing_canary_results),
+      ),
+      api.post_check(
+          post_process.MustRun,
+          "promote prod cipd ref.query staging canary results",
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          "Staging health gate failed: non-passing builds for "
+          "staging-qualbot-pipeline-e2e \\(202\\)",
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "promote prod cipd ref.cipd set-ref chromiumos/infra/cros_test_runner/fw_qual_automation",
+      ),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
+  )
+
+  yield api.test(
+      "promote_prod_multiple_e2e_failures",
+      api.properties(
+          QualbotAutoreleaserProperties(
+              stage=QualbotAutoreleaserProperties.STAGE_PROD,
+          )),
+      staging_cipd_describe,
+      api.buildbucket.simulated_search_results(
+          [make_build(101, "SUCCESS", 100)],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline builds",
+      ),
+      # 2 failures exceeds max_failures=1 even with 2 trailing passes.
+      api.buildbucket.simulated_search_results(
+          [
+              make_build(205, "SUCCESS", 500),
+              make_build(204, "SUCCESS", 400),
+              make_build(203, "FAILURE", 300),
+              make_build(202, "SUCCESS", 200),
+              make_build(201, "FAILURE", 100),
+          ],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline-e2e builds",
+      ),
+      api.step_data(
+          "promote prod cipd ref.list expected staging canary targets",
+          stdout=api.json.output(expected_canary_targets),
+      ),
+      api.step_data(
+          "promote prod cipd ref.query staging canary results",
+          stdout=api.json.output(passing_canary_results),
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          "Staging health gate failed: non-passing builds for "
+          "staging-qualbot-pipeline-e2e \\(201, 203\\)",
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "promote prod cipd ref.cipd set-ref chromiumos/infra/cros_test_runner/fw_qual_automation",
+      ),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
+  )
+
+  yield api.test(
+      "promote_prod_failed_daily_pipeline_strict",
+      api.properties(
+          QualbotAutoreleaserProperties(
+              stage=QualbotAutoreleaserProperties.STAGE_PROD,
+          )),
+      staging_cipd_describe,
+      # Daily staging-qualbot-pipeline remains strict even with trailing passes.
+      api.buildbucket.simulated_search_results(
+          [
+              make_build(103, "SUCCESS", 300),
+              make_build(102, "SUCCESS", 200),
+              make_build(101, "FAILURE", 100),
+          ],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline builds",
+      ),
+      api.buildbucket.simulated_search_results(
+          [make_build(201, "SUCCESS", 100)],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline-e2e builds",
+      ),
+      api.step_data(
+          "promote prod cipd ref.list expected staging canary targets",
+          stdout=api.json.output(expected_canary_targets),
+      ),
+      api.step_data(
+          "promote prod cipd ref.query staging canary results",
+          stdout=api.json.output(passing_canary_results),
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          "Staging health gate failed: non-passing builds for "
+          "staging-qualbot-pipeline \\(101\\)",
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "promote prod cipd ref.cipd set-ref chromiumos/infra/cros_test_runner/fw_qual_automation",
+      ),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
+  )
+
+  yield api.test(
+      "promote_prod_both_gates_failed",
+      api.properties(
+          QualbotAutoreleaserProperties(
+              stage=QualbotAutoreleaserProperties.STAGE_PROD,
+          )),
+      staging_cipd_describe,
+      api.buildbucket.simulated_search_results(
+          [make_build(101, "FAILURE", 100)],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline builds",
+      ),
+      api.buildbucket.simulated_search_results(
+          [make_build(201, "SUCCESS", 100)],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline-e2e builds",
+      ),
+      api.step_data(
+          "promote prod cipd ref.list expected staging canary targets",
+          stdout=api.json.output(expected_canary_targets),
+      ),
+      api.step_data(
+          "promote prod cipd ref.query staging canary results",
+          stdout=api.json.output([]),
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          "Staging health gate failed: non-passing builds for "
+          "staging-qualbot-pipeline \\(101\\).*"
+          "Staging canary gate failed.*missing canary test efforts",
+      ),
+      api.post_check(
+          post_process.LogContains,
+          "promote prod cipd ref",
+          "soak gate summary",
+          [
+              "gate errors:",
+              "Staging health gate failed: non-passing builds for "
+              "staging-qualbot-pipeline (101).",
+              "Staging canary gate failed",
+          ],
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "promote prod cipd ref.cipd set-ref chromiumos/infra/cros_test_runner/fw_qual_automation",
+      ),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
+  )
+
+  yield api.test(
+      "promote_prod_e2e_tiebreak_newer_smaller_id_failed",
+      api.properties(
+          QualbotAutoreleaserProperties(
+              stage=QualbotAutoreleaserProperties.STAGE_PROD,
+          )),
+      staging_cipd_describe,
+      api.buildbucket.simulated_search_results(
+          [make_build(101, "SUCCESS", 100)],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline builds",
+      ),
+      # Equal create_ts: Buildbucket v2 IDs decrease over time, so build 201 is
+      # newest and must not be tolerated as an earlier flake.
+      api.buildbucket.simulated_search_results(
+          [
+              make_build(201, "FAILURE", 100),
+              make_build(202, "SUCCESS", 100),
+              make_build(203, "SUCCESS", 100),
+          ],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline-e2e builds",
+      ),
+      api.step_data(
+          "promote prod cipd ref.list expected staging canary targets",
+          stdout=api.json.output(expected_canary_targets),
+      ),
+      api.step_data(
+          "promote prod cipd ref.query staging canary results",
+          stdout=api.json.output(passing_canary_results),
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          "Staging health gate failed: non-passing builds for "
+          "staging-qualbot-pipeline-e2e \\(201\\)",
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "promote prod cipd ref.cipd set-ref chromiumos/infra/cros_test_runner/fw_qual_automation",
+      ),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
+  )
+
+  yield api.test(
+      "promote_prod_health_gate_failed_and_canary_infra_failure",
+      api.properties(
+          QualbotAutoreleaserProperties(
+              stage=QualbotAutoreleaserProperties.STAGE_PROD,
+          )),
+      staging_cipd_describe,
+      api.buildbucket.simulated_search_results(
+          [make_build(101, "FAILURE", 100)],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline builds",
+      ),
+      api.buildbucket.simulated_search_results(
+          [make_build(201, "SUCCESS", 100)],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline-e2e builds",
+      ),
+      api.step_data(
+          "promote prod cipd ref.list expected staging canary targets",
+          stdout=api.json.output(expected_canary_targets),
+      ),
+      api.step_data(
+          "promote prod cipd ref.query staging canary results",
+          retcode=1,
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          "Staging health gate failed: non-passing builds for "
+          "staging-qualbot-pipeline \\(101\\).*"
+          "Staging canary gate could not be evaluated",
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "promote prod cipd ref.cipd set-ref chromiumos/infra/cros_test_runner/fw_qual_automation",
+      ),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
+  )
+
+  yield api.test(
+      "promote_prod_canary_infra_failure",
+      api.properties(
+          QualbotAutoreleaserProperties(
+              stage=QualbotAutoreleaserProperties.STAGE_PROD,
+          )),
+      staging_cipd_describe,
+      api.buildbucket.simulated_search_results(
+          [make_build(101, "SUCCESS", 100)],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline builds",
+      ),
+      api.buildbucket.simulated_search_results(
+          [make_build(201, "SUCCESS", 100)],
+          step_name="promote prod cipd ref.search staging-qualbot-pipeline-e2e builds",
+      ),
+      api.step_data(
+          "promote prod cipd ref.list expected staging canary targets",
+          stdout=api.json.output(expected_canary_targets),
+      ),
+      api.step_data(
+          "promote prod cipd ref.query staging canary results",
+          retcode=1,
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          "promote prod cipd ref.cipd set-ref chromiumos/infra/cros_test_runner/fw_qual_automation",
+      ),
+      api.post_process(post_process.DropExpectation),
+      status="INFRA_FAILURE",
   )
 
   yield api.test(
