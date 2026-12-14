@@ -1,0 +1,62 @@
+// Copyright 2026 The ChromiumOS Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+syntax = "proto3";
+
+package recipes.chromeos.test_platform.smoke_tests;
+
+// A single CIPD-packaged smoke test binary invocation.
+message SmokeTestCheck {
+  // Unique human-readable name for the check (used as the LUCI step name and in
+  // markdown summaries). Must match ^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$ with no
+  // trailing whitespace (disallows "|", backticks, and newlines). Required.
+  string name = 1;
+
+  // CIPD package template (e.g. "chromiumos/infra/.../${platform}"). Required.
+  string cipd_package = 2;
+
+  // CIPD ref, tag, or instance ID to install. Defaults to "latest".
+  string cipd_version = 3;
+
+  // Executable path relative to the CIPD install root (must be a clean POSIX
+  // relative path without "." or ".." segments). Required.
+  string binary = 4;
+
+  // CLI arguments passed directly to the binary (before id_token_file_flag when
+  // id_token_audience is set, so Go subcommands keep flags after the verb).
+  repeated string args = 5;
+
+  // Optional HTTPS OIDC audience (e.g. a Cloud Run service base URL). When set,
+  // the recipe mints one ID token before the step from the builder's default
+  // LUCI service account via recipe_engine/service_account.get_id_token and
+  // passes it through a temporary file (never on argv or in logs) using
+  // id_token_file_flag.
+  //
+  // Because service_account.get_id_token calls `luci-auth token -lifetime 3m`,
+  // the token is only guaranteed valid for 180 seconds. When this field is set,
+  // timeout_sec defaults to 180 and values above 180 are rejected. Checks that
+  // may run longer than 3 minutes should mint and refresh OIDC ID tokens
+  // directly from ambient LUCI_CONTEXT inside the binary instead.
+  string id_token_audience = 6;
+
+  // Flag name used to pass the temporary ID token file path when
+  // id_token_audience is set. Defaults to "-token-file".
+  string id_token_file_flag = 7;
+
+  // Per-check execution timeout in seconds. Defaults to 300 (5 minutes), or 180
+  // (3 minutes) when id_token_audience is set. Must be <= 180 when
+  // id_token_audience is set.
+  int32 timeout_sec = 8;
+
+  // When true, failures for this check emit a non-fatal warning and do not fail
+  // the overall build (useful while onboarding new checks).
+  bool allow_failure = 9;
+}
+
+// Input properties for the test_platform/smoke_tests recipe.
+message SmokeTestsProperties {
+  // Ordered list of smoke test checks to execute. Every check runs even if an
+  // earlier check fails; the build fails if any required check fails.
+  repeated SmokeTestCheck checks = 1;
+}
