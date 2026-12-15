@@ -93,6 +93,10 @@ CREATE TABLE FirmwareRegressions (
   PrimaryIssueId INT64 NOT NULL,
   RelatedIssueIds ARRAY<INT64>,
   ImpactSummary STRING(MAX) NOT NULL,
+  -- 5-level hierarchical enforcement policy where each level implies all
+  -- restrictions below it: 'BLOCK_FLASH', 'BLOCK_TEST', 'BLOCK_RELEASE',
+  -- 'WARN_RELEASE', or 'INFORM' (legacy aliases 'BLOCK' -> 'BLOCK_TEST' and
+  -- 'WARN' -> 'WARN_RELEASE' remain accepted by all consumers).
   Enforcement STRING(32) NOT NULL,
   Owner STRING(128),
   Criteria JSON NOT NULL,
@@ -154,9 +158,11 @@ SELECT
 FROM FoundInstances AS f
 JOIN FirmwareRegressions AS r ON r.RegressionId = f.RegressionId;
 
--- One row per detected bad firmware pin (Enforcement = 'BLOCK') recorded by
--- fw-bugs so each (RegressionId, Model) files at most one Buganizer issue and
--- only comments when a new (Source, Slot, Version) pin appears.
+-- One row per detected bad firmware pin (Enforcement in 'BLOCK_FLASH',
+-- 'BLOCK_TEST', 'BLOCK_RELEASE', 'WARN_RELEASE', or legacy 'BLOCK'/'WARN')
+-- recorded by fw-bugs so each (RegressionId, Model) files at most one
+-- Buganizer issue and only comments when a new (Source, Slot, Version) pin
+-- appears.
 CREATE TABLE PinnedFirmwareAlerts (
   RegressionId INT64 NOT NULL,
   -- Lowercase device model name (e.g. 'trulo', 'trulo_lite_ish').
