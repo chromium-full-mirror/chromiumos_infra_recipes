@@ -38,7 +38,7 @@ The recipe supports two LUCI invocation modes controlled by `worker_builder`:
     `chromiumos/infra/crosfleet/${platform}` via CIPD, acquires an exclusive
     Scheduke/Device Manager lease (`crosfleet dut lease`), triggers
     `worker_builder` (`ec-dagwood-worker`) via Buildbucket pinned strictly to
-    the leased `dut_name`, and always releases that specific lease
+    the leased DUT's Swarming bot `id`, and always releases that specific lease
     (`crosfleet dut abandon -lease-ids <id>`) in a `finally:` block. This
     prevents CI runs from colliding with active developer `crosfleet dut lease`
     sessions.
@@ -135,7 +135,7 @@ Configured via `TestDagwoodFirmwareProperties` in
 | `skip_update` | `bool` | Skip updating git repositories (`--update`) on container startup. | `false` |
 | `skip_dagwood_firmware_update` | `bool` | Skip building and updating the Dagwood fixture firmware via USB DFU prior to running EC AIC tests. | `false` |
 | `builder_name` | `string` | Optional builder name override reported to ResultDB/Testhaus (used when `ec-dagwood-worker` is invoked by a nightly orchestrator). | current builder |
-| `worker_builder` | `string` | When set, runs the recipe in orchestrator mode and triggers this Satlab worker builder (e.g., `"ec-dagwood-worker"`) pinned to the leased `dut_name`. | `""` |
+| `worker_builder` | `string` | When set, runs the recipe in orchestrator mode and triggers this Satlab worker builder (e.g., `"ec-dagwood-worker"`) pinned to the leased DUT's Swarming bot `id`. | `""` |
 | `lease_pool` | `string` | Scheduke/UFS pool passed to `crosfleet dut lease -pool` in orchestrator mode. | `"ec-dagwood"` |
 | `lease_board` | `string` | Board passed to `crosfleet dut lease -board` in orchestrator mode. | `"dagwood"` |
 | `lease_model` | `string` | Model passed to `crosfleet dut lease -model` in orchestrator mode (e.g., `"it82002aw"`, `"rts5912"`, `"npcx9m7f"`). | `""` |

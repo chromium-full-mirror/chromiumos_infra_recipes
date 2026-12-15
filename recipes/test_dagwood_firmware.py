@@ -115,6 +115,12 @@ def _run_orchestrator(api: RecipeApi,
     )
 
     with api.step.nest('run dagwood worker') as worker_pres:
+      # ChromeOSSkylab marks `dut_name` as an informational-only dimension in
+      # chromeos-swarming/pools.cfg, so Swarming RBE rejects tasks requesting
+      # it. Pin to the schedulable Swarming bot `id` (`crossk-<dut_hostname>`).
+      bot_id = (
+          dut_hostname
+          if dut_hostname.startswith('crossk-') else f'crossk-{dut_hostname}')
       req = api.buildbucket.schedule_request(
           project=api.buildbucket.build.builder.project or 'chromeos',
           bucket=api.buildbucket.build.builder.bucket or 'test_runner',
@@ -122,10 +128,12 @@ def _run_orchestrator(api: RecipeApi,
           properties=json_format.MessageToDict(
               worker_props, preserving_proto_field_name=True),
           dimensions=[
-              common_pb2.RequestedDimension(key='dut_name', value=dut_hostname),
+              common_pb2.RequestedDimension(key='id', value=bot_id),
           ],
           gitiles_commit=(api.buildbucket.gitiles_commit
                           if api.buildbucket.gitiles_commit.id else None),
+          as_shadow_if_parent_is_led=True,
+          led_inherit_parent=True,
       )
       child_build = api.buildbucket.run(
           [req],
@@ -171,8 +179,8 @@ def RunSteps(api: RecipeApi, properties: TestDagwoodFirmwareProperties):
   # This recipe supports two LUCI invocation modes:
   # 1. Orchestrator mode (worker_builder set): used by the updated GCE nightly
   #    builders to acquire an exclusive Scheduke lease via crosfleet, trigger
-  #    the Satlab worker builder pinned to the leased dut_name, and release the
-  #    lease on exit.
+  #    the Satlab worker builder pinned to the leased DUT's Swarming bot id,
+  #    and release the lease on exit.
   # 2. Direct / worker mode (worker_builder unset): used both by the Satlab
   #    worker builder (ec-dagwood-worker) and by legacy LUCI builders scheduled
   #    directly on Satlab bots prior to the orchestrator migration.
@@ -411,6 +419,64 @@ def GenTests(api: RecipeTestApi):
           post_process.StepCommandContains,
           'release dagwood lease.crosfleet dut abandon',
           ['-lease-ids', '118840352'],
+      ),
+      api.post_process(
+          post_process.LogContains,
+          'run dagwood worker.run ec-dagwood-worker on '
+          'satlab-0wgatfqi22088091-dagwood-1.schedule',
+          'request',
+          [
+              '"key": "id"',
+              '"value": "crossk-satlab-0wgatfqi22088091-dagwood-1"',
+          ],
+      ),
+      api.post_process(post_process.StatusSuccess),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  led_shadow_build = api.buildbucket.ci_build_message(
+      project='chromeos',
+      bucket='test_runner.shadow',
+      builder='ec-dagwood-ite-nightly',
+  )
+  led_shadow_build.input.properties['$recipe_engine/led'] = {
+      'shadowed_bucket': 'test_runner',
+  }
+
+  yield api.test(
+      'orchestrator_led_shadow',
+      api.properties(
+          TestDagwoodFirmwareProperties(
+              platform=['it8xxx2/it82002aw'],
+              extra_args=['--sram'],
+              worker_builder='ec-dagwood-worker',
+              lease_pool='ec-dagwood',
+              lease_board='dagwood',
+              lease_model='it82002aw',
+              lease_minutes=15,
+          )),
+      api.buildbucket.build(led_shadow_build),
+      api.buildbucket.simulated_collect_output(
+          [
+              build_pb2.Build(
+                  id=8922054662172514000,
+                  status=common_pb2.SUCCESS,
+              ),
+          ],
+          step_name=('run dagwood worker.run ec-dagwood-worker on '
+                     'satlab-0wgatfqi22088091-dagwood-1.collect'),
+      ),
+      api.post_process(
+          post_process.LogContains,
+          'run dagwood worker.run ec-dagwood-worker on '
+          'satlab-0wgatfqi22088091-dagwood-1.schedule',
+          'request',
+          [
+              '"bucket": "test_runner"',
+              '"inheritFromParent": true',
+              '"key": "id"',
+              '"value": "crossk-satlab-0wgatfqi22088091-dagwood-1"',
+          ],
       ),
       api.post_process(post_process.StatusSuccess),
       api.post_process(post_process.DropExpectation),

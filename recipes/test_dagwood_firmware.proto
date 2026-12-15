@@ -33,8 +33,8 @@ message TestDagwoodFirmwareProperties {
 
   // When set, the recipe runs in orchestrator mode: it acquires an exclusive
   // Scheduke/Device Manager lease via `crosfleet dut lease`, dispatches this
-  // worker builder pinned strictly to the leased dut_name, and releases the
-  // lease in a finally block.
+  // worker builder pinned strictly to the leased DUT's Swarming bot id, and
+  // releases the lease in a finally block.
   string worker_builder = 8;
 
   // Target UFS/Scheduke pool for the lease (default: "ec-dagwood").
