@@ -29,4 +29,11 @@ message BrancherProperties {
 
   // If set, will abandon the config CL. Intended for use in staging.
   bool abandon_cl = 6;
+
+  // If set, deletes the target branch on chromiumos/overlays/chromiumos-overlay
+  // before running branch_util create (ignoring HTTP 404). Intended for staging
+  // builders that repeatedly re-cut the same test branch, since branch_util
+  // refuses to adopt a pre-existing branch whose HEAD has drifted due to
+  // prior chromeos_version.sh bumps. Requires branch_util_force.
+  bool delete_version_project_branch = 7;
 }

@@ -11,6 +11,7 @@ import functools
 import re
 import typing
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple, Union
+import urllib.parse
 
 from google.protobuf.json_format import MessageToDict
 from PB.go.chromium.org.luci.buildbucket.proto.common import GerritChange
@@ -1028,6 +1029,73 @@ class GerritApi(RecipeApi):
                                    ['curl'] + curl_params + [url],
                                    test_stdout=test_output_data)
     return data.decode()
+
+  @exponential_retry(retries=4, delay=timedelta(seconds=5))
+  def _do_delete_request(self, url: str) -> Tuple[Optional[int], str]:
+    """Send a DELETE request to url and return (http_status_code, body).
+
+    Transient errors (HTTP 408, 429, 5xx, or curl transport failures) raise
+    StepFailure so @exponential_retry retries them. Other 4xx status codes and
+    unparseable status codes are returned directly so callers can handle them
+    without retrying.
+    """
+    auth_token_path = self._get_auth_token()
+    curl_params = [
+        '-sS', '-X', 'DELETE', '-H', f'@{auth_token_path}', '-w',
+        '\n%{http_code}'
+    ]
+    raw_out = self.m.easy.stdout_step(
+        f'curl DELETE {url}',
+        ['curl'] + curl_params + [url],
+        test_stdout='\n204',
+    ).decode()
+    body, _, code_str = raw_out.rpartition('\n')
+    try:
+      status_code = int(code_str.strip())
+    except ValueError:
+      return None, raw_out
+    if status_code in (408, 429) or status_code >= 500:
+      raise StepFailure(
+          f'DELETE {url} failed with HTTP {status_code}: {body.strip()}')
+    return status_code, body.strip()
+
+  def delete_branch_remote(
+      self,
+      host: str,
+      project: str,
+      branch: str,
+      ignore_not_found: bool = False,
+  ) -> bool:
+    """Delete a branch on Gerrit via the REST API.
+
+    Args:
+      host: Gerrit host (e.g. 'chromium-review.googlesource.com' or full URL).
+      project: Gerrit project name (e.g. 'chromiumos/overlays/chromiumos-overlay').
+      branch: Branch name to delete (e.g. 'stabilize-testbranch-15185.10.B').
+      ignore_not_found: If True, treat HTTP 404 as non-fatal and return False.
+
+    Returns:
+      True if the branch was deleted, False if it did not exist and
+      ignore_not_found was True.
+    """
+    clean_host = host.removeprefix('https://').removeprefix('http://').rstrip(
+        '/')
+    encoded_project = urllib.parse.quote(project, safe='')
+    encoded_branch = urllib.parse.quote(branch, safe='')
+    url = (f'https://{clean_host}/a/projects/{encoded_project}'
+           f'/branches/{encoded_branch}')
+    with self.m.step.nest(f'delete branch {branch} in {project}') as pres:
+      status_code, body = self._do_delete_request(url)
+      if status_code is None:
+        raise StepFailure(f'Unexpected curl output for DELETE {url}: {body!r}')
+      if 200 <= status_code < 300:
+        pres.step_text = 'deleted'
+        return True
+      if status_code == 404 and ignore_not_found:
+        pres.step_text = 'not found (404); skipped'
+        return False
+      raise StepFailure(f'failed to delete branch {branch} in {project} '
+                        f'(HTTP {status_code}): {body}')
 
   def set_change_labels(self, gerrit_change: GerritChange,
                         labels: Dict[Label, int], branch: Optional[str] = None,

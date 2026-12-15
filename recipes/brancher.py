@@ -27,13 +27,17 @@ DEPS = [
     "cros_branch",
     "cros_release_config",
     "cros_source",
+    "cros_version",
     "depot_tools/gsutil",
     "easy",
+    "gerrit",
     "workspace_util",
 ]
 
-
 PROPERTIES = BrancherProperties
+
+VERSION_PROJECT_GERRIT_HOST = "chromium-review.googlesource.com"
+VERSION_PROJECT_NAME = "chromiumos/overlays/chromiumos-overlay"
 
 
 def is_108_or_greater(source_version: str) -> bool:
@@ -67,6 +71,10 @@ def validate_properties(api: RecipeApi, properties: BrancherProperties) -> None:
     ]:
       raise StepFailure("unsupported branch type: {}".format(
           properties.branch_info.type))
+    if (properties.delete_version_project_branch and
+        not properties.branch_util_force):
+      raise StepFailure(
+          "delete_version_project_branch requires branch_util_force")
     # Legacy tryjob CLI does not work on branches created from Rubik buildspecs,
     # see b/252809202.
     if properties.branch_info.type == Branch.STABILIZE:
@@ -74,6 +82,60 @@ def validate_properties(api: RecipeApi, properties: BrancherProperties) -> None:
         raise StepFailure(
             "temporary: do not cut stabilize branches from Rubik buildspecs "
             "(b/252809202 for context)")
+
+
+def expected_branch_name(api: RecipeApi, source_version: str,
+                         branch_info: Branch) -> str:
+  """Compute the branch name that branch_util create will generate."""
+  if branch_info.type == Branch.CUSTOM:
+    if not branch_info.name:
+      raise StepFailure("branch_info.name required for CUSTOM branch")
+    return branch_info.name
+
+  version = api.cros_version.Version.from_string(source_version)
+  if not version:
+    raise StepFailure(f"invalid source_version: {source_version}")
+
+  branch_type = Branch.BranchType.Name(branch_info.type).lower()
+  parts = [branch_type]
+  if branch_info.type == Branch.RELEASE:
+    if version.milestone is None:
+      raise StepFailure(
+          f"source_version {source_version} missing milestone for RELEASE branch"
+      )
+    parts.append(f"R{version.milestone}")
+
+  descriptor = branch_info.descriptor
+  if descriptor:
+    if branch_info.type != Branch.FIRMWARE:
+      descriptor = descriptor.lower()
+    parts.append(descriptor)
+
+  stripped = ".".join(
+      str(c) for c in (version.build, version.branch, version.patch) if c != 0)
+  parts.append(f"{stripped}.B")
+  return "-".join(parts)
+
+
+def delete_version_project_branch(api: RecipeApi,
+                                  properties: BrancherProperties) -> None:
+  """Delete the target branch in chromiumos-overlay before re-cutting.
+
+  Staging builders repeatedly re-cut the same test branch from a fixed
+  buildspec. Because each run bumps chromeos_version.sh on chromiumos-overlay,
+  its HEAD drifts from the buildspec SHA and branch_util refuses to adopt it.
+  """
+  if not properties.branch_util_push:
+    return
+  branch_name = expected_branch_name(api, properties.source_version,
+                                     properties.branch_info)
+  with api.step.nest("delete version project branch"):
+    api.gerrit.delete_branch_remote(
+        VERSION_PROJECT_GERRIT_HOST,
+        VERSION_PROJECT_NAME,
+        branch_name,
+        ignore_not_found=True,
+    )
 
 
 def create_branch(api: RecipeApi, properties: BrancherProperties) -> str:
@@ -138,6 +200,8 @@ def create_summary_markdown(properties: BrancherProperties,
 
 def RunSteps(api: RecipeApi, properties: BrancherProperties) -> None:
   validate_properties(api, properties)
+  if properties.delete_version_project_branch:
+    delete_version_project_branch(api, properties)
   branch_name = create_branch(api, properties)
   if _should_update_release_config(properties):
     update_release_config(api, properties, branch_name)
@@ -521,4 +585,230 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
               "branch_util_push":
                   False,
           }),
+  )
+
+  staging_stdout = """
+2026/12/15 12:43:39.000000 Creating branch: stabilize-testbranch-15185.10.B
+"""
+  staging_delete_url = ("https://chromium-review.googlesource.com/a/projects/"
+                        "chromiumos%2Foverlays%2Fchromiumos-overlay/branches/"
+                        "stabilize-testbranch-15185.10.B")
+  staging_delete_step = ("delete version project branch."
+                         "delete branch stabilize-testbranch-15185.10.B in "
+                         "chromiumos/overlays/chromiumos-overlay."
+                         f"curl DELETE {staging_delete_url}")
+
+  yield api.test(
+      "staging-delete-version-project-branch",
+      api.step_data(
+          "create branch."
+          "create branch from buildspec manifest 109/15185.10.0.xml",
+          stdout=api.raw_io.output_text(staging_stdout),
+      ),
+      api.properties(
+          **{
+              "$chromeos/cros_release_config":
+                  CrosReleaseConfigProperties(
+                      reviewers=[Email(email="staging@example.com")],
+                  ),
+              "source_version":
+                  "R109-15185.10.0",
+              "branch_info":
+                  Branch(type=Branch.STABILIZE, descriptor="testbranch"),
+              "branch_util_push":
+                  True,
+              "branch_util_force":
+                  True,
+              "abandon_cl":
+                  True,
+              "delete_version_project_branch":
+                  True,
+          }),
+      api.post_check(post_process.MustRun, staging_delete_step),
+      api.post_check(
+          post_process.StepCommandContains,
+          staging_delete_step,
+          ["curl", "-sS", "-X", "DELETE"],
+      ),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "staging-delete-version-project-branch-not-found",
+      api.step_data(staging_delete_step,
+                    stdout=api.raw_io.output("Not found\n404")),
+      api.step_data(
+          "create branch."
+          "create branch from buildspec manifest 109/15185.10.0.xml",
+          stdout=api.raw_io.output_text(staging_stdout),
+      ),
+      api.properties(
+          **{
+              "$chromeos/cros_release_config":
+                  CrosReleaseConfigProperties(
+                      reviewers=[Email(email="staging@example.com")],
+                  ),
+              "source_version":
+                  "R109-15185.10.0",
+              "branch_info":
+                  Branch(type=Branch.STABILIZE, descriptor="testbranch"),
+              "branch_util_push":
+                  True,
+              "branch_util_force":
+                  True,
+              "abandon_cl":
+                  True,
+              "delete_version_project_branch":
+                  True,
+          }),
+      api.post_check(post_process.MustRun, staging_delete_step),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "staging-delete-version-project-branch-dry-run",
+      api.step_data(
+          "create branch."
+          "create branch from buildspec manifest 109/15185.10.0.xml",
+          stdout=api.raw_io.output_text(staging_stdout),
+      ),
+      api.properties(
+          BrancherProperties(
+              source_version="R109-15185.10.0",
+              branch_info=Branch(type=Branch.STABILIZE,
+                                 descriptor="testbranch"),
+              branch_util_push=False,
+              branch_util_force=True,
+              delete_version_project_branch=True,
+          )),
+      api.post_check(post_process.DoesNotRun, "delete version project branch"),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "delete-version-project-branch-without-force",
+      api.properties(
+          BrancherProperties(
+              source_version="R109-15185.10.0",
+              branch_info=Branch(type=Branch.STABILIZE,
+                                 descriptor="testbranch"),
+              branch_util_push=True,
+              branch_util_force=False,
+              delete_version_project_branch=True,
+          )),
+      api.post_check(post_process.StepFailure, "validate properties"),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
+  )
+
+  yield api.test(
+      "staging-delete-custom-branch",
+      api.step_data(
+          "create branch."
+          "create branch from buildspec manifest 109/15185.10.0.xml",
+          stdout=api.raw_io.output_text(staging_stdout),
+      ),
+      api.properties(
+          **{
+              "$chromeos/cros_release_config":
+                  CrosReleaseConfigProperties(
+                      reviewers=[Email(email="staging@example.com")],
+                  ),
+              "source_version":
+                  "R109-15185.10.0",
+              "branch_info":
+                  Branch(type=Branch.CUSTOM,
+                         name="stabilize-testbranch-15185.10.B"),
+              "branch_util_push":
+                  True,
+              "branch_util_force":
+                  True,
+              "abandon_cl":
+                  True,
+              "delete_version_project_branch":
+                  True,
+          }),
+      api.post_check(post_process.MustRun, staging_delete_step),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "staging-delete-release-branch",
+      api.step_data(
+          "create branch."
+          "create branch from buildspec manifest 126/15886.0.0.xml",
+          stdout=api.raw_io.output_text(
+              "\n2026/12/15 12:43:39 Creating branch: release-R126-15886.B\n"),
+      ),
+      api.properties(
+          **{
+              "$chromeos/cros_release_config":
+                  CrosReleaseConfigProperties(
+                      reviewers=[Email(email="staging@example.com")],
+                  ),
+              "source_version":
+                  "R126-15886.0.0",
+              "branch_info":
+                  Branch(type=Branch.RELEASE),
+              "branch_util_push":
+                  True,
+              "branch_util_force":
+                  True,
+              "abandon_cl":
+                  True,
+              "delete_version_project_branch":
+                  True,
+          }),
+      api.post_check(
+          post_process.MustRun,
+          "delete version project branch."
+          "delete branch release-R126-15886.B in "
+          "chromiumos/overlays/chromiumos-overlay."
+          "curl DELETE https://chromium-review.googlesource.com/a/projects/"
+          "chromiumos%2Foverlays%2Fchromiumos-overlay/branches/"
+          "release-R126-15886.B",
+      ),
+      api.post_process(post_process.DropExpectation),
+  )
+
+  yield api.test(
+      "staging-delete-custom-missing-name",
+      api.properties(
+          BrancherProperties(
+              source_version="R109-15185.10.0",
+              branch_info=Branch(type=Branch.CUSTOM),
+              branch_util_push=True,
+              branch_util_force=True,
+              delete_version_project_branch=True,
+          )),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
+  )
+
+  yield api.test(
+      "staging-delete-invalid-version",
+      api.properties(
+          BrancherProperties(
+              source_version="not-a-version",
+              branch_info=Branch(type=Branch.RELEASE),
+              branch_util_push=True,
+              branch_util_force=True,
+              delete_version_project_branch=True,
+          )),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
+  )
+
+  yield api.test(
+      "staging-delete-release-missing-milestone",
+      api.properties(
+          BrancherProperties(
+              source_version="15886.0.0",
+              branch_info=Branch(type=Branch.RELEASE),
+              branch_util_push=True,
+              branch_util_force=True,
+              delete_version_project_branch=True,
+          )),
+      api.post_process(post_process.DropExpectation),
+      status="FAILURE",
   )
