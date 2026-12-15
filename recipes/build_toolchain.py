@@ -89,6 +89,13 @@ def _insert_before_change_id(change: str, description: str, text: str) -> str:
   return description[:pos] + text + description[pos:]
 
 
+def _gsutil_upload_args(bucket: str) -> list[str]:
+  """Return gsutil upload args for `bucket`, skipping ACLs for UBLA buckets."""
+  if bucket in ('chromiumos-sdk', 'staging-chromiumos-sdk'):
+    return ['-n']
+  return ['-a', 'public-read', '-n']
+
+
 def RunSteps(api: RecipeApi, properties: BuildToolchainProperties) -> None:
   with api.step.nest('check properties'):
     errors = []
@@ -304,7 +311,8 @@ def RunSteps(api: RecipeApi, properties: BuildToolchainProperties) -> None:
       # Upload the file to google storage (-n so we don't overwrite an
       # already existing file).
       api.gsutil.upload(tarball_path.path, properties.archive_gs_bucket,
-                        upload_path, args=['-a', 'public-read', '-n'])
+                        upload_path,
+                        args=_gsutil_upload_args(properties.archive_gs_bucket))
 
     with api.step.nest('upload redistributable toolchains'):
       for tc in redistributable_toolchains:
@@ -324,7 +332,7 @@ def RunSteps(api: RecipeApi, properties: BuildToolchainProperties) -> None:
                        f'.{extensions}')
         # Upload with -n to prevent overwriting already existing files.
         api.gsutil.upload(tc.path, properties.sdk_gs_bucket, upload_path,
-                          args=['-a', 'public-read', '-n'])
+                          args=_gsutil_upload_args(properties.sdk_gs_bucket))
 
     with api.step.nest('upload prebuilt packages'):
       api.cros_build_api.SdkService.UploadPrebuiltPackages(
@@ -962,4 +970,40 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
       api.post_process(post_process.DropExpectation),
       **builder_args(gerrit_changes=[single_change_with_trybots]),
       status='FAILURE',
+  )
+
+  yield api.build_menu.test(
+      'ubla-sdk-bucket',
+      api.properties(
+          BuildToolchainProperties(
+              archive_gs_bucket='test-archive-bucket',
+              prebuilts_gs_bucket='test-prebuilt-bucket',
+              sdk_gs_bucket='chromiumos-sdk',
+          )),
+      api.gerrit.set_gerrit_fetch_changes_response(
+          'identify key CLs',
+          [single_change_with_trybots],
+          fetch_changes_responses,
+      ),
+      api.post_check(
+          post_process.StepCommandContains,
+          'upload SDK tarball.gsutil upload',
+          ['-a', 'public-read'],
+      ),
+      api.post_check(
+          post_process.MustRun,
+          'upload redistributable toolchains.gsutil upload',
+      ),
+      api.post_check(
+          post_process.StepCommandContains,
+          'upload redistributable toolchains.gsutil upload',
+          ['-n'],
+      ),
+      api.post_check(
+          post_process.StepCommandDoesNotContain,
+          'upload redistributable toolchains.gsutil upload',
+          ['-a'],
+      ),
+      api.post_process(post_process.DropExpectation),
+      **builder_args(gerrit_changes=[single_change_with_trybots]),
   )
