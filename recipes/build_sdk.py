@@ -444,8 +444,8 @@ class BuildSDKRun:
 
     Always uploads directories with -r for recursive mode, and multithreaded.
 
-    Always uploads with the `public-read` canned ACL, since SDK artifacts can
-    be used by anybody.
+    Always uploads with the `public-read` canned ACL when the destination
+    bucket does not use uniform bucket-level access.
 
     Args:
       source_path: Local filepath to upload.
@@ -461,9 +461,10 @@ class BuildSDKRun:
       raise recipe_api.InfraFailure(
           f'Upload source "{source_path}" not found locally.')
     args = []
-    # gs://staging-chromiumos-sdk has uniform bucket-level access = public-read.
-    # Trying to set ACLs via `gustil -a` gets an HTTP error.
-    if dest_uri.bucket != 'staging-chromiumos-sdk':
+    # gs://chromiumos-sdk and gs://staging-chromiumos-sdk have uniform
+    # bucket-level access = public-read. Trying to set ACLs via `gsutil -a` gets
+    # an HTTP error.
+    if dest_uri.bucket not in ('chromiumos-sdk', 'staging-chromiumos-sdk'):
       args.extend(['-a', 'public-read'])
     if self.m.path.isdir(source_path):
       args.append('-r')
@@ -623,12 +624,29 @@ def _assert_uploads_to_buckets(
               f'gs://{prefix}chromiumos-sdk/cros-sdk-{sdk_version}.tar.zst.Manifest'
           ]))
   post_checks.append(
+      api.post_check(post_process.StepCommandContains,
+                     'upload prebuilts.upload host prebuilts.gsutil upload',
+                     ['-a', 'public-read']))
+  post_checks.append(
+      api.post_check(post_process.StepCommandContains,
+                     'upload prebuilts.upload target prebuilts.gsutil upload',
+                     ['-a', 'public-read']))
+  for arch in toolchain_architectures:
+    post_checks.append(
+        api.post_check(
+            post_process.StepCommandDoesNotContain,
+            f'upload prebuilts.upload sdk toolchain tarballs.upload {arch}.tar.xz.gsutil upload',
+            ['-a']))
+  post_checks.append(
       api.post_check(
-          (post_process.StepCommandDoesNotContain
-           if staging else post_process.StepCommandContains),
+          post_process.StepCommandDoesNotContain,
           'upload sdk tarball and manifest.upload sdk tarball.gsutil upload',
-          ['-a']),
-  )
+          ['-a']))
+  post_checks.append(
+      api.post_check(
+          post_process.StepCommandDoesNotContain,
+          'upload sdk tarball and manifest.upload sdk manifest.gsutil upload',
+          ['-a']))
   return post_checks
 
 
