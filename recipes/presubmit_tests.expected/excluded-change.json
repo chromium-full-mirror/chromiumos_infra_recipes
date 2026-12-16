@@ -3511,6 +3511,9 @@
       "--pre-submit"
     ],
     "cwd": "[CLEANUP]/chromiumos_workspace/src/p1",
+    "env": {
+      "CROS_PRESUBMIT_GERRIT_CHANGES": "chromium.googlesource.com/1234,chrome-internal.googlesource.com/1235"
+    },
     "env_suffixes": {
       "DEPOT_TOOLS_UPDATE": [
         "0"

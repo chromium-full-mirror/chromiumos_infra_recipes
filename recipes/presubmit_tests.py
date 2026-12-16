@@ -4,8 +4,12 @@
 
 """Recipe for running presubmit on multiple CLs."""
 
+from typing import List, Sequence
+
 from PB.go.chromium.org.luci.buildbucket.proto import common as common_pb2
 from PB.recipes.chromeos.presubmit_tests import PresubmitTestsProperties
+from RECIPE_MODULES.chromeos.gerrit.api import PatchSet
+from recipe_engine import post_process
 from recipe_engine.recipe_api import RecipeApi
 from recipe_engine.recipe_test_api import RecipeTestApi
 from recipe_engine.recipe_test_api import TestData
@@ -49,6 +53,25 @@ REPO_PROJECTS_INFO_TEST_DATA = [
         'path': 'src/p2-dev'
     },
 ]
+
+
+def _format_gerrit_changes_env(patch_sets: Sequence[PatchSet]) -> str:
+  """Formats applied PatchSets for CROS_PRESUBMIT_GERRIT_CHANGES.
+
+  Args:
+    patch_sets: Applied Gerrit PatchSet objects matching the checked-out repo.
+
+  Returns:
+    Comma-separated '<host>/<change>[/<patchset>]' string, or empty string when
+    patch_sets is empty.
+  """
+  entries: List[str] = []
+  for patch_set in patch_sets:
+    entry = f'{patch_set.host}/{patch_set.change_id}'
+    if patch_set.patch_set > 0:
+      entry = f'{entry}/{patch_set.patch_set}'
+    entries.append(entry)
+  return ','.join(entries)
 
 
 def RunSteps(api: RecipeApi, properties: PresubmitTestsProperties):
@@ -116,15 +139,23 @@ def _FullCheckout(api: RecipeApi, properties: PresubmitTestsProperties):
           # want to run presubmit checks against the branches that were patched.
           # The manifest branch will be fully qualified (e.g. refs/heads/foo)
           # while the Gerrit CL will not (e.g. foo).
-          if not any((x.project, x.branch) == (project_info.name,
-                                               project_info.branch_name)
-                     for x in api.workspace_util.patch_sets):
+          matching_patch_sets = [
+              patch_set for patch_set in api.workspace_util.patch_sets
+              if (patch_set.project,
+                  patch_set.branch) == (project_info.name,
+                                        project_info.branch_name)
+          ]
+          if not matching_patch_sets:
             presentation.step_text = 'No CLs apply to this project & branch'
             continue
 
           # All of the projects will have a branch defined by the manifest.
           branch = api.git.extract_branch(project_info.branch, None)
           full_path = workpath / project_info.path
+          presubmit_env = {
+              'CROS_PRESUBMIT_GERRIT_CHANGES':
+                  _format_gerrit_changes_env(matching_patch_sets),
+          }
           with api.context(cwd=full_path), api.depot_tools.on_path():
             # Several checks require that we have an upstream tracking branch.
             # This requires us to have a branch, which we don't yet have.
@@ -137,9 +168,10 @@ def _FullCheckout(api: RecipeApi, properties: PresubmitTestsProperties):
                   '%s/%s' % (project_info.remote, branch)
               ])
               api.path.mock_add_paths(full_path / properties.test_filename)
-              api.step(
-                  'repo presubmit',
-                  [workpath / 'src/repohooks/pre-upload.py', '--pre-submit'])
+              with api.context(env=presubmit_env):
+                api.step(
+                    'repo presubmit',
+                    [workpath / 'src/repohooks/pre-upload.py', '--pre-submit'])
             # The branch isn't merged, so we have to use -D.
             api.step('branch cleanup', ['git', 'branch', '-D', '__presubmit'])
 
@@ -182,3 +214,26 @@ def GenTests(api: RecipeTestApi):
 
   yield api.test('has-PRESUBMIT.cfg', test_builder(gerrit_changes=mock_CLs),
                  api.properties(test_filename='PRESUBMIT.cfg'))
+
+  yield api.test(
+      'patchset-gerrit-changes-env',
+      test_builder(
+          gerrit_changes=[
+              common_pb2.GerritChange(
+                  host='chrome-internal-review.googlesource.com',
+                  project='p1',
+                  change=10200579,
+                  patchset=4,
+              ),
+          ],
+      ),
+      api.post_process(
+          post_process.StepEnvEquals,
+          'run presubmit checks.checking src/p1.repo presubmit',
+          {
+              'CROS_PRESUBMIT_GERRIT_CHANGES':
+                  ('chrome-internal-review.googlesource.com/10200579/4'),
+          },
+      ),
+      api.post_process(post_process.DropExpectation),
+  )

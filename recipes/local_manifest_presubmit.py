@@ -3,7 +3,7 @@
 # found in the LICENSE file.
 
 """Runs the presubmit for a project with checkout per local manifest."""
-from typing import List
+from typing import Dict, List, Sequence
 
 from PB.chromiumos.common import GerritChange
 from PB.go.chromium.org.luci.buildbucket.proto import common as common_pb2
@@ -11,6 +11,7 @@ from PB.go.chromium.org.luci.buildbucket.proto.build import Build
 from PB.project_mgmt.project import LocalManifest
 from PB.recipes.chromeos.local_manifest_presubmit import (
     LocalManifestPresubmitProperties)
+from RECIPE_MODULES.chromeos.gerrit.api import PatchSet
 from recipe_engine import post_process
 from recipe_engine.recipe_api import RecipeApi
 from recipe_engine.recipe_test_api import RecipeTestApi
@@ -37,6 +38,25 @@ DEPS = [
 
 # TODO(dburger): Rename this recipe. Initially it centered around syncing to a
 # local manifest, but that is optional now.
+
+
+def _format_gerrit_changes_env(patch_sets: Sequence[PatchSet]) -> str:
+  """Formats applied PatchSets for CROS_PRESUBMIT_GERRIT_CHANGES.
+
+  Args:
+    patch_sets: Applied Gerrit PatchSet objects matching the checked-out repo.
+
+  Returns:
+    Comma-separated '<host>/<change>[/<patchset>]' string, or empty string when
+    patch_sets is empty.
+  """
+  entries: List[str] = []
+  for patch_set in patch_sets:
+    entry = f'{patch_set.host}/{patch_set.change_id}'
+    if patch_set.patch_set > 0:
+      entry = f'{entry}/{patch_set.patch_set}'
+    entries.append(entry)
+  return ','.join(entries)
 
 
 def RunSteps(api: RecipeApi, properties: LocalManifestPresubmitProperties):
@@ -97,6 +117,15 @@ def RunSteps(api: RecipeApi, properties: LocalManifestPresubmitProperties):
       # The full path to presubmit_support is specified, but depot tools must
       # still be on the path, since the presubmit scripts themseleves may rely
       # on depot tools.
+      matching_patch_sets = [
+          patch_set for patch_set in api.workspace_util.patch_sets
+          if (patch_set.project, patch_set.branch) == (project.name,
+                                                       project.branch_name)
+      ]
+      presubmit_env: Dict[str, str] = {}
+      gerrit_changes_env = _format_gerrit_changes_env(matching_patch_sets)
+      if gerrit_changes_env:
+        presubmit_env['CROS_PRESUBMIT_GERRIT_CHANGES'] = gerrit_changes_env
       with api.context(infra_steps=False), api.depot_tools.on_path(), \
           api.gs_step_logging.log_step_to_gs(properties.logging_gs_prefix):
         cmd = [
@@ -112,8 +141,9 @@ def RunSteps(api: RecipeApi, properties: LocalManifestPresubmitProperties):
         ]
         if properties.presubmit_all_files:
           cmd.append('--all_files')
-        api.step('presubmit_support', cmd,
-                 stdout=api.raw_io.output(name='stdout', add_output_log=True))
+        with api.context(env=presubmit_env):
+          api.step('presubmit_support', cmd,
+                   stdout=api.raw_io.output(name='stdout', add_output_log=True))
 
 
 def GenTests(api: RecipeTestApi):
@@ -298,6 +328,40 @@ def GenTests(api: RecipeTestApi):
               'refs/changes/01/101/0:',
           ],
       ),
+  )
+
+  yield api.test(
+      'matching-project-gerrit-changes',
+      api.properties(
+          LocalManifestPresubmitProperties(
+              project='project1',
+              manifest_groups=['partner-config'],
+              logging_gs_prefix='testprogram-testproject/cq_logs',
+          )),
+      project_config_cq_build(
+          api,
+          extra_changes=[
+              extra_change,
+              common_pb2.GerritChange(
+                  host='chrome-internal-review.googlesource.com',
+                  project='other-project',
+                  change=999,
+                  patchset=2,
+              ),
+          ],
+      ),
+      checked_out_projects(api),
+      presubmit_with_output(),
+      api.post_process(
+          post_process.StepEnvEquals,
+          'prepare and execute presubmit.presubmit_support',
+          {
+              'CROS_PRESUBMIT_GERRIT_CHANGES':
+                  ('chrome-internal-review.googlesource.com/123456/7,'
+                   'chrome-internal.googlesource.com/101'),
+          },
+      ),
+      api.post_process(post_process.DropExpectation),
   )
 
   yield api.test(
