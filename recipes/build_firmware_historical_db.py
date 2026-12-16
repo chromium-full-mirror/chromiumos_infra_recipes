@@ -322,7 +322,7 @@ def UploadEcTokenPrebuilts(
         api.gerrit.abandon_change(change)
       else:
         labels = {
-            Label.CODE_REVIEW: 2,
+            Label.BOT_COMMIT: 1,
             Label.PRESUBMIT_READY: 1,
             Label.AUTOSUBMIT: 1,
         }

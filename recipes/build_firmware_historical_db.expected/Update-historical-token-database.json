@@ -6110,7 +6110,7 @@
     "name": "Update Historical Token Database.Generate versioned database name.upload ec-token prebuilts.set labels on CL 1",
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@3@@@",
-      "@@@STEP_LOG_LINE@labels@{\"Autosubmit\": 1, \"Code-Review\": 2, \"Presubmit-Ready\": 1}@@@",
+      "@@@STEP_LOG_LINE@labels@{\"Autosubmit\": 1, \"Bot-Commit\": 1, \"Presubmit-Ready\": 1}@@@",
       "@@@STEP_LOG_END@labels@@@",
       "@@@STEP_LINK@gerrit change@https://chromium-review.googlesource.com/c/platform/vendor/google/firmware/desktop/ec-prebuilts/+/1@@@"
     ]
@@ -6190,7 +6190,7 @@
       "-H",
       "Content-Type: application/json",
       "-d",
-      "{\"labels\": {\"Autosubmit\": 1, \"Code-Review\": 2, \"Presubmit-Ready\": 1}}",
+      "{\"labels\": {\"Autosubmit\": 1, \"Bot-Commit\": 1, \"Presubmit-Ready\": 1}}",
       "https://chromium-review.googlesource.com/changes/1/revisions/current/review"
     ],
     "cwd": "[CLEANUP]/tmp_tmp_5",
