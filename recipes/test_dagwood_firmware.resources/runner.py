@@ -243,9 +243,10 @@ def construct_test_cmd(args, board_id, repo_revisions=None):
           f'cur="$(git -C "{repo_dir}" rev-parse HEAD 2>/dev/null || true)"; '
           f'if [ "$cur" != "{rev}" ]; then '
           f'echo "[*] Syncing {repo_dir} to {rev}..."; '
-          f'git -C "{repo_dir}" fetch --depth=1 --quiet origin "{rev}" && '
-          f'git -C "{repo_dir}" reset --hard --quiet "{rev}"; '
-          f'else echo "[*] {repo_dir} already at {rev}"; fi; '
+          f'git -C "{repo_dir}" fetch --depth=1 --quiet origin "{rev}"; '
+          f'else echo "[*] {repo_dir} already at {rev}"; fi && '
+          f'git -C "{repo_dir}" reset --hard --quiet "{rev}" && '
+          f'git -C "{repo_dir}" clean -ffd --quiet; '
           f'fi) &')
     sync_cmds.append("wait")
     steps.append(" ".join(sync_cmds))

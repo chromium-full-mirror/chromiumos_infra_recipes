@@ -12,6 +12,7 @@ from datetime import timezone
 import io
 import json
 import os
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -518,6 +519,90 @@ class RunnerTest(unittest.TestCase):
     self.assertEqual(mc["position"], 99)
     self.assertEqual(revs, {"/workspace/src/platform/ec": "abc123"})
     mock_sleep.assert_called_once_with(runner.MANIFEST_FETCH_BACKOFF_SECS)
+
+  def test_construct_test_cmd_sync_resets_and_cleans_unconditionally(self):
+    args = _make_args(skip_dagwood_firmware_update=True)
+    cmd = runner.construct_test_cmd(
+        args,
+        "36353831343251190031004D",
+        repo_revisions={"/workspace/src/platform/ec": "deadbeef"},
+    )
+    self.assertIn(
+        'else echo "[*] /workspace/src/platform/ec already at deadbeef"; fi && '
+        'git -C "/workspace/src/platform/ec" reset --hard --quiet "deadbeef" '
+        '&& git -C "/workspace/src/platform/ec" clean -ffd --quiet;',
+        cmd,
+    )
+
+  def test_construct_test_cmd_sync_cleans_dirty_and_untracked_when_at_rev(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      repo_dir = os.path.join(tmpdir, "ec")
+      os.makedirs(repo_dir)
+      git_env = {
+          **os.environ,
+          "GIT_AUTHOR_NAME": "Test",
+          "GIT_AUTHOR_EMAIL": "test@example.com",
+          "GIT_COMMITTER_NAME": "Test",
+          "GIT_COMMITTER_EMAIL": "test@example.com",
+      }
+      subprocess.run(["git", "init", repo_dir], check=True, capture_output=True)
+      with open(os.path.join(repo_dir, ".gitignore"), "w",
+                encoding="utf-8") as f:
+        f.write("build/\n*.egg-info/\n")
+      tracked_path = os.path.join(repo_dir, "tracked.txt")
+      with open(tracked_path, "w", encoding="utf-8") as f:
+        f.write("clean\n")
+      subprocess.run(
+          ["git", "-C", repo_dir, "add", ".gitignore", "tracked.txt"],
+          check=True,
+          capture_output=True,
+      )
+      subprocess.run(
+          ["git", "-C", repo_dir, "commit", "-m", "init"],
+          check=True,
+          env=git_env,
+          capture_output=True,
+      )
+      rev = subprocess.check_output(
+          ["git", "-C", repo_dir, "rev-parse", "HEAD"],
+          text=True,
+      ).strip()
+
+      with open(tracked_path, "w", encoding="utf-8") as f:
+        f.write("dirty\n")
+      untracked_dir = os.path.join(repo_dir, "zephyr", "test", "ec-aic",
+                                   "benchmark")
+      os.makedirs(untracked_dir)
+      with open(os.path.join(untracked_dir, "test.c"), "w",
+                encoding="utf-8") as f:
+        f.write("/* wip */\n")
+      ignored_bin = os.path.join(repo_dir, "build", "out.bin")
+      os.makedirs(os.path.dirname(ignored_bin))
+      with open(ignored_bin, "wb") as f:
+        f.write(b"bin")
+      ignored_egg = os.path.join(repo_dir, "zephyr", "zmake", "zmake.egg-info",
+                                 "PKG-INFO")
+      os.makedirs(os.path.dirname(ignored_egg))
+      with open(ignored_egg, "w", encoding="utf-8") as f:
+        f.write("Name: zephyr-chrome-utils\n")
+
+      cmd = runner.construct_test_cmd(
+          _make_args(skip_dagwood_firmware_update=True),
+          "36353831343251190031004D",
+          repo_revisions={repo_dir: rev},
+      )
+      prefix = ("rm -f /workspace/src/platform/ec/twister-out/twister.json "
+                "/workspace/twister-out/twister.json && ")
+      suffix = " && cd /workspace/src/platform/ec && "
+      sync_step = cmd[len(prefix):cmd.index(suffix)]
+
+      subprocess.run(["bash", "-c", sync_step], check=True, capture_output=True)
+
+      with open(tracked_path, "r", encoding="utf-8") as f:
+        self.assertEqual(f.read(), "clean\n")
+      self.assertFalse(os.path.exists(untracked_dir))
+      self.assertTrue(os.path.exists(ignored_bin))
+      self.assertTrue(os.path.exists(ignored_egg))
 
   def test_main_fails_when_manifest_snapshot_fetch_fails(self):
     with tempfile.TemporaryDirectory() as tmpdir:
