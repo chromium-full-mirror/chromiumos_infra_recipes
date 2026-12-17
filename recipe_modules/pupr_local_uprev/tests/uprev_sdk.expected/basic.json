@@ -20,9 +20,10 @@
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@1@@@",
       "@@@STEP_LOG_LINE@request@{@@@",
-      "@@@STEP_LOG_LINE@request@  \"binhostGsBucket\": \"gs://chromeos-prebuilt/\",@@@",
+      "@@@STEP_LOG_LINE@request@  \"binhostGsBucket\": \"gs://chromeos-prebuilt\",@@@",
       "@@@STEP_LOG_LINE@request@  \"version\": \"2023.03.14.159265\",@@@",
-      "@@@STEP_LOG_LINE@request@  \"toolchainTarballTemplate\": \"2023/03/%(target)s-2023.03.14.159265.tar.xz\"@@@",
+      "@@@STEP_LOG_LINE@request@  \"toolchainTarballTemplate\": \"2023/03/%(target)s-2023.03.14.159265.tar.xz\",@@@",
+      "@@@STEP_LOG_LINE@request@  \"sdkGsBucket\": \"gs://chromiumos-sdk\"@@@",
       "@@@STEP_LOG_LINE@request@}@@@",
       "@@@STEP_LOG_END@request@@@",
       "@@@STEP_LOG_LINE@response@{@@@",
@@ -49,7 +50,7 @@
       "--json-output",
       "/path/to/tmp/json",
       "copy",
-      "{\n  \"binhostGsBucket\": \"gs://chromeos-prebuilt/\",\n  \"version\": \"2023.03.14.159265\",\n  \"toolchainTarballTemplate\": \"2023/03/%(target)s-2023.03.14.159265.tar.xz\"\n}",
+      "{\n  \"binhostGsBucket\": \"gs://chromeos-prebuilt\",\n  \"version\": \"2023.03.14.159265\",\n  \"toolchainTarballTemplate\": \"2023/03/%(target)s-2023.03.14.159265.tar.xz\",\n  \"sdkGsBucket\": \"gs://chromiumos-sdk\"\n}",
       "[CLEANUP]/build_api_messages_tmp_1/input_proto.json"
     ],
     "infra_step": true,

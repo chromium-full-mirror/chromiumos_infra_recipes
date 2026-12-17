@@ -7,6 +7,7 @@
 import collections
 import dataclasses
 import json
+import re
 from typing import Any, DefaultDict, NamedTuple
 from urllib.parse import urlparse
 
@@ -20,6 +21,34 @@ from PB.go.chromium.org.luci.buildbucket.proto import common as bb_common_pb2
 from PB.recipes.chromeos import generator as generator_pb2
 from RECIPE_MODULES.chromeos.pupr.api import UPREV_VERSION_LABEL
 from RECIPE_MODULES.chromeos.repo import api as repo_api
+
+_SDK_VERSION_RE = re.compile(r'[0-9]+(?:\.[0-9]+)*')
+_TOOLCHAIN_TEMPLATE_RE = re.compile(r'[A-Za-z0-9._/-]+')
+
+
+def _check_deprecated_bucket(
+    raw_bucket: str,
+    expected_bucket: str,
+    field_name: str,
+) -> None:
+  """Validate a deprecated GS bucket property against the expected bucket.
+
+  Args:
+    raw_bucket: The raw bucket string from input properties (may be empty).
+    expected_bucket: The expected bare bucket name without a gs:// prefix.
+    field_name: The proto field name for error messages.
+
+  Raises:
+    recipe_api.InfraFailure: If raw_bucket is non-empty and does not match
+      expected_bucket after stripping gs:// and trailing slashes.
+  """
+  if not raw_bucket:
+    return
+  normalized = raw_bucket.removeprefix('gs://').removesuffix('/')
+  if normalized != expected_bucket:
+    raise recipe_api.InfraFailure(
+        f'Disallowed {field_name} {raw_bucket!r}: expected {expected_bucket!r}.'
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -330,30 +359,53 @@ class PuprLocalUprevApi(recipe_api.RecipeApi):
       A list of repo projects with modified code.
     """
     with self.m.step.nest('uprev sdk'):
-      self._validate_sdk_uprev_spec()
+      sdk_bucket, binhost_bucket = self._validate_sdk_uprev_spec()
       request = sdk_pb2.UprevRequest(
-          binhost_gs_bucket=(self.properties.sdk_uprev_spec.binhost_gs_bucket or
-                             'gs://chromeos-prebuilt/'),
+          binhost_gs_bucket=f'gs://{binhost_bucket}',
           version=self.properties.sdk_uprev_spec.sdk_version,
           toolchain_tarball_template=(
               self.properties.sdk_uprev_spec.toolchain_template),
-          sdk_gs_bucket=self.properties.sdk_uprev_spec.sdk_gs_bucket,
+          sdk_gs_bucket=f'gs://{sdk_bucket}',
       )
       response = self.m.cros_build_api.SdkService.Uprev(request)
       return self._commit_sdk_uprev(response, topic)
 
-  def _validate_sdk_uprev_spec(self) -> None:
-    """For SDK uprevs, make sure that the necessary input properties are given.
+  def _validate_sdk_uprev_spec(self) -> tuple[str, str]:
+    """Validate SDK uprev input properties and resolve target GS buckets.
+
+    Returns:
+      A tuple of bare (sdk_bucket, binhost_bucket) names.
 
     Raises:
-      InfraFailure: If the SDK version is not specified.
-      InfraFailure: If the toolchain template is not specified.
+      recipe_api.InfraFailure: If any required property is missing or invalid,
+        or if a deprecated bucket property mismatches the environment bucket.
     """
     with self.m.step.nest('validate SDK uprev spec'):
-      if not self.properties.sdk_uprev_spec.sdk_version:
+      spec = self.properties.sdk_uprev_spec
+      if not spec.sdk_version:
         raise recipe_api.InfraFailure('No SDK version specified.')
-      if not self.properties.sdk_uprev_spec.toolchain_template:
+      if not _SDK_VERSION_RE.fullmatch(spec.sdk_version):
+        raise recipe_api.InfraFailure(
+            f'Invalid sdk_version {spec.sdk_version!r}: '
+            'must contain only ASCII digits separated by single dots.')
+
+      template = spec.toolchain_template
+      if not template:
         raise recipe_api.InfraFailure('No toolchain template specified.')
+      if ('%(target)s' not in template or
+          {'', '.', '..'} & set(template.split('/')) or
+          not _TOOLCHAIN_TEMPLATE_RE.fullmatch(
+              template.replace('%(target)s', 'target'))):
+        raise recipe_api.InfraFailure(
+            f'Invalid toolchain_template {template!r}: '
+            'must contain %(target)s and be a safe relative path.')
+
+      sdk_bucket = self.m.cros_sdk.sdk_bucket
+      binhost_bucket = self.m.cros_sdk.prebuilts_bucket
+      _check_deprecated_bucket(spec.sdk_gs_bucket, sdk_bucket, 'sdk_gs_bucket')
+      _check_deprecated_bucket(spec.binhost_gs_bucket, binhost_bucket,
+                               'binhost_gs_bucket')
+      return (sdk_bucket, binhost_bucket)
 
   def _commit_sdk_uprev(self, uprev_sdk_response: sdk_pb2.UprevResponse,
                         topic: str) -> list[repo_api.ProjectInfo]:

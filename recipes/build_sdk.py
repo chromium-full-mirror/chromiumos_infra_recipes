@@ -62,13 +62,6 @@ SDK_BUILD_TARGET = 'amd64-host'
 # SDK_ARCH is the architecture of the SDK_BUILD_TARGET.
 SDK_ARCH = 'amd64'
 
-# Google storage buckets for uploads: i.e., what comes after 'gs://'.
-# Both of these are for the production builder.
-# The staging builders upload to staging buckets, which are identical but with
-# a 'staging-' prefix.
-SDK_BUCKET = 'chromiumos-sdk'
-PREBUILTS_BUCKET = 'chromeos-prebuilt'
-
 # DEFAULT_VERSION is a parsing of the buildbucket API's default start_time.
 # Unless overridden, test cases will create SDKs with this version.
 DEFAULT_VERSION = '1970.01.01.999'
@@ -135,12 +128,12 @@ class BuildSDKRun:
   @property
   def _sdk_bucket(self) -> str:
     """Return the bucket to upload SDK artifacts to."""
-    return self._pick_bucket(SDK_BUCKET)
+    return self.m.cros_sdk.sdk_bucket
 
   @property
   def _prebuilts_bucket(self) -> str:
     """Return the bucket to upload amd64-host prebuilts to."""
-    return self._pick_bucket(PREBUILTS_BUCKET)
+    return self.m.cros_sdk.prebuilts_bucket
 
   @functools.cached_property
   def _toolchain_tarball_dir(self) -> str:
@@ -443,24 +436,6 @@ class BuildSDKRun:
         presentation.links[name] = uri
       self.m.easy.set_properties_step(uploaded_files=names_to_uris)
 
-  def _pick_bucket(self, prod_bucket: str) -> str:
-    """Return a bucket for uploading based on whether this is a staging builder.
-
-    The staging builder deliberately doesn't have write access to most buckets.
-    Thus, the staging builder should upload to staging buckets instead. The
-    artifacts in staging buckets also have shorter lifetimes, which is
-    advantageous for test-only binaries.
-
-    Args:
-      prod_bucket: The bucket to return if this is a prod builder.
-
-    Returns:
-      A bucket name (without the gs:// prefix).
-    """
-    if self.m.build_menu.is_staging:
-      return f'staging-{prod_bucket}'
-    return prod_bucket
-
   def _gsutil_upload(self, source_path: config_types.Path,
                      dest_uri: GSURI) -> None:
     """Wrapper around self.m.gsutil.upload() with some common functionality.
@@ -536,8 +511,6 @@ class BuildSDKRun:
                     sdk_uprev_spec=pupr_local_uprev_pb2.SdkUprevSpec(
                         sdk_version=self.version,
                         toolchain_template=self._toolchain_tarball_template,
-                        binhost_gs_bucket=f'gs://{self._prebuilts_bucket}',
-                        sdk_gs_bucket=f'gs://{self._sdk_bucket}',
                     ))),
         'triggers': [json_format.MessageToDict(pupr_trigger)],
     }
@@ -729,13 +702,15 @@ def GenTests(
           '"builder": "chromiumos-sdk-pupr-generator"',
           '"sdkVersion": "1970.01.01.999"',
           '"toolchainTemplate": "1970/01/%(target)s-1970.01.01.999.tar.xz"',
-          '"binhostGsBucket": "gs://chromeos-prebuilt"',
-          '"sdkGsBucket": "gs://chromiumos-sdk"',
           '"ref": "refs/heads/main',
           '"gitilesCommit": {',
       ]),
-      api.post_check(post_process.LogDoesNotContain, 'schedule uprev',
-                     'request', ['"branch_policies":']),
+      api.post_check(
+          post_process.LogDoesNotContain,
+          'schedule uprev',
+          'request',
+          ['"branch_policies":', '"binhostGsBucket"', '"sdkGsBucket"'],
+      ),
   )
 
   yield api.build_menu.test(
@@ -747,9 +722,13 @@ def GenTests(
       api.post_check(post_process.LogContains, 'schedule uprev', 'request', [
           '"bucket": "staging"',
           '"builder": "staging-chromiumos-sdk-pupr-generator"',
-          '"binhostGsBucket": "gs://staging-chromeos-prebuilt"',
-          '"sdkGsBucket": "gs://staging-chromiumos-sdk"',
       ]),
+      api.post_check(
+          post_process.LogDoesNotContain,
+          'schedule uprev',
+          'request',
+          ['"binhostGsBucket"', '"sdkGsBucket"'],
+      ),
       api.post_process(post_process.DropExpectation),
       builder='staging-chromiumos-sdk',
       bucket='staging',

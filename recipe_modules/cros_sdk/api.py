@@ -22,6 +22,10 @@ from PB.chromite.api.sdk import DeleteRequest as DeleteSdkRequest
 # Default value for the sdk cache version
 _DEFAULT_SDK_CACHE_VERSION = 1
 
+# Google storage buckets for SDK and prebuilt artifacts (without gs:// prefix).
+_SDK_BUCKET = 'chromiumos-sdk'
+_PREBUILTS_BUCKET = 'chromeos-prebuilt'
+
 # Info for the source-controlled SDK verison file.
 _SDK_VERSION_PROJECT_PATH = 'src/third_party/chromiumos-overlay/chromeos/binhost/host/sdk_version.conf'
 _SDK_VERSION_CONF_TEST_DATA = 'SDK_LATEST_VERSION="foo"\nTC_PATH="bar"\n'
@@ -145,6 +149,26 @@ class CrosSdkApi(RecipeApi):
   def default_sdk_sysroot(self):
     """Returns the default SDK Sysroot."""
     return sysroot.Sysroot(path='/')
+
+  @property
+  def sdk_bucket(self) -> str:
+    """Return the Google Storage bucket for SDK artifacts.
+
+    Returns:
+      The bucket name without a gs:// prefix.
+    """
+    return (f'staging-{_SDK_BUCKET}'
+            if self.m.cros_infra_config.is_staging else _SDK_BUCKET)
+
+  @property
+  def prebuilts_bucket(self) -> str:
+    """Return the Google Storage bucket for SDK prebuilt artifacts.
+
+    Returns:
+      The bucket name without a gs:// prefix.
+    """
+    return (f'staging-{_PREBUILTS_BUCKET}'
+            if self.m.cros_infra_config.is_staging else _PREBUILTS_BUCKET)
 
   def set_chrome_root(self, chrome_root):
     """Set chrome root with synced sources.
