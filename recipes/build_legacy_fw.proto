@@ -46,7 +46,4 @@ message BuildLegacyFwProperties {
 
   // Whether to sign firmware images.
   bool trigger_signing = 13;
-
-  // Whether AP firmware images are built with AVB enabled (Android Desktop).
-  bool avb_enabled = 14;
 }
