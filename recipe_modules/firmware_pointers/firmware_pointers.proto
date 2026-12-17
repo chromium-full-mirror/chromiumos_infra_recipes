@@ -1,0 +1,22 @@
+// Copyright 2026 The ChromiumOS Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+syntax = "proto3";
+
+package recipe_modules.chromeos.firmware_pointers;
+
+message FirmwarePointersProperties {
+  // Whether this builder updates per-target
+  // gs://<bucket>/<board>/{AP,EC,ANDROID}-BUILDER-<target> pointer files.
+  // <board>/<builder>/LATEST is always updated on non-CQ builds.
+  bool publish_builder_pointers = 1;
+
+  // Optional allowlist of device target names eligible for
+  // *-BUILDER-<target> updates. Empty means all published targets.
+  repeated string include_targets = 2;
+
+  // Optional denylist of device target names excluded from
+  // *-BUILDER-<target> updates.
+  repeated string exclude_targets = 3;
+}

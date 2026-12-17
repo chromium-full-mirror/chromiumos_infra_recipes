@@ -72,6 +72,7 @@ DEPS = [
     'easy',
     'failures',
     'firmware_config',
+    'firmware_pointers',
     'mutable_output',
     'signing',
     'signing_utils',
@@ -817,6 +818,10 @@ def RunSteps(api, properties):
         # chromeos-image-archive only.
 
         if not api.cv.active and uploaded_artifacts:
+          targets_by_board: Dict[str, Dict[str, List[str]]] = {}
+          pointer_publish_bucket = ''
+          pointer_publish_builder_name = ''
+          pointer_platform_version = ''
           with api.step.nest('publish artifacts by board') as step:
             # Go through all the files, and group by board.
             artifacts_by_board = collections.defaultdict(
@@ -842,6 +847,9 @@ def RunSteps(api, properties):
             publish_bucket = 'firmware-image-archive'
             if api.build_menu.is_staging:
               publish_bucket = 'staging-chromeos-image-archive'
+            pointer_publish_bucket = publish_bucket
+            pointer_publish_builder_name = publish_builder_name
+            pointer_platform_version = version.platform_version
             for (board, artifacts) in artifacts_by_board.items():
               if board:
                 publish_loc = f'{publish_bucket}/{board}/{publish_builder_name}/{version.platform_version}'
@@ -888,6 +896,18 @@ def RunSteps(api, properties):
                       'gs_location': publish_loc,
                       'files': files
                   })
+              if board:
+                tarball_names = [
+                    name for name in artifacts.get('FIRMWARE_TARBALL', ())
+                    if name != '.'
+                ]
+                if tarball_names:
+                  targets_by_board[board] = (
+                      api.firmware_pointers.extract_targets_from_tarballs(
+                          tarball_names,
+                          avb_enabled=properties.avb_enabled,
+                          include_ec=not properties.avb_enabled,
+                      ))
 
         with api.failures.ignore_exceptions():
           if api.cros_infra_config.config.artifacts.attestation_eligible:
@@ -972,10 +992,20 @@ def RunSteps(api, properties):
                                               {atype: [file]}), artifact_dir,
                             force_publish=metadata.publish_to_goldeneye)
 
-        # CQ runs should not write to the database.
+        # CQ runs should not write to the database or advance GCS pointers.
         if not api.cv.active and uploaded_artifacts:
-          api.firmware_config.publish(uploaded_artifacts, artifact_dir,
-                                      metadata_by_name, start_time)
+          with api.deferrals.raise_exceptions_at_end():
+            with api.deferrals.defer_exceptions():
+              api.firmware_config.publish(uploaded_artifacts, artifact_dir,
+                                          metadata_by_name, start_time)
+            if not api.src_state.gerrit_changes:
+              with api.deferrals.defer_exceptions():
+                api.firmware_pointers.publish(
+                    pointer_publish_bucket,
+                    pointer_publish_builder_name,
+                    pointer_platform_version,
+                    targets_by_board,
+                )
 
       if not is_merge_coordinator:
         UploadTestResults(api, location, build.builder.builder)
@@ -1362,8 +1392,9 @@ def GenTests(api):
       api.post_check(
           post_process.DoesNotRun,
           'sending pub/sub notifications.publish artifacts to pubsub'),
-      # CQ runs should not write to the database either.
+      # CQ runs should not write to the database or advance GCS pointers.
       api.post_check(post_process.DoesNotRun, 'publish target configs'),
+      api.post_check(post_process.DoesNotRun, 'publish firmware pointers'),
       cq=True,
       dry_run=True,
       builder='firmware-zephyr-cq',
@@ -1482,6 +1513,8 @@ def GenTests(api):
       'firmware-zephyr-postsubmit-staging',
       api.post_check(post_process.LogContains, 'publish target configs',
                      'input', ['"database": "build_metadata_staging"']),
+      api.post_check(post_process.LogContains, 'publish firmware pointers',
+                     'input', ['"bucket": "staging-chromeos-image-archive"']),
       bucket='staging',
   )
 
@@ -2652,6 +2685,7 @@ def GenTests(api):
       api.post_check(post_process.DoesNotRun, 'publish artifacts by board'),
       api.post_check(post_process.DoesNotRun, 'sending pub/sub notifications'),
       api.post_check(post_process.DoesNotRun, 'publish target configs'),
+      api.post_check(post_process.DoesNotRun, 'publish firmware pointers'),
       api.post_check(post_process.PropertyEquals, 'suite_scheduling', 'False'),
       shard_count=4,
       shard_index=1,
@@ -2737,6 +2771,8 @@ def GenTests(api):
           'input',
           ['"target": "brox"', '"target": "karis"', '"target": "screebo"'],
       ),
+      api.post_check(post_process.MustRun,
+                     'publish firmware pointers.update pointers'),
       api.post_check(post_process.DoesNotRun, 'build firmware'),
       api.post_check(post_process.DoesNotRun, 'test firmware'),
       api.post_check(post_process.DoesNotRun,
@@ -2919,6 +2955,194 @@ def GenTests(api):
       },
   )
 
+  ap_branch_builder_configs = BuilderConfigs()
+  ap_branch_builder_configs.CopyFrom(AP_BUILDER_CONFIGS)
+  ap_branch_builder_configs.builder_configs[
+      0].id.name = 'firmware-ap-R160-16905.2.B-branch'
+
+  yield test(
+      'publish-android-ap-builder-pointers',
+      api.cros_infra_config.override_builder_configs_test_data(
+          ap_branch_builder_configs,
+          step_name='checking attestation eligibility'),
+      api.cros_build_api.set_api_return(
+          'upload artifacts.call artifacts service', 'ArtifactsService/Get',
+          '{}'),
+      api.cros_build_api.set_api_return(
+          'upload artifacts', 'FirmwareService/BundleFirmwareArtifacts',
+          AP_ARTIFACTS),
+      api.path.files_exist(api.path.cleanup_dir /
+                           'artifacts_tmp_1/firmware_metadata.jsonpb'),
+      api.step_data('reading metadata.read fw metadata',
+                    api.file.read_proto(AP_METADATA)),
+      api.post_check(
+          post_process.LogContains,
+          'publish firmware pointers',
+          'input',
+          [
+              '"object_path": "atria/firmware-ap-R160-16905.2.B/LATEST"',
+              '"object_path": "atria/ANDROID-BUILDER-penghu"',
+              '"object_path": "skywalker/ANDROID-BUILDER-grogu"',
+              '"value": "firmware-ap-R160-16905.2.B"',
+          ],
+      ),
+      api.post_check(
+          post_process.LogDoesNotContain,
+          'publish firmware pointers',
+          'input',
+          ['AP-BUILDER', 'EC-BUILDER', 'firmware_from_source'],
+      ),
+      api.post_process(post_process.DropExpectation),
+      builder='firmware-ap-R160-16905.2.B-branch',
+      input_properties={
+          'firmware_location': common_pb2.PLATFORM_AP,
+          'avb_enabled': True,
+          '$chromeos/firmware_pointers': {
+              'publish_builder_pointers': True,
+          },
+      },
+  )
+
+  ec_branch_builder_configs = json_format.ParseDict(
+      {
+          'builderConfigs': [{
+              'artifacts': {
+                  'artifactsGsBucket': 'chromeos-image-archive',
+                  'artifactsInfo': {
+                      'firmware': {
+                          'outputArtifacts': [{
+                              'artifactTypes': [
+                                  'FIRMWARE_TARBALL',
+                                  'FIRMWARE_TARBALL_INFO',
+                                  'FIRMWARE_TOKEN_DATABASE',
+                              ],
+                          }],
+                      },
+                  },
+              },
+              'build': {
+                  'applyGerritChanges': True,
+              },
+              'general': {
+                  'firmwareLocation': 'PLATFORM_ZEPHYR',
+              },
+              'id': {
+                  'bucket': 'postsubmit',
+                  'name': 'firmware-ec-R160-16905.2.B-branch',
+                  'type': 'POSTSUBMIT',
+              },
+          }],
+      },
+      BuilderConfigs(),
+  )
+
+  yield test(
+      'publish-ec-builder-pointers',
+      api.cros_infra_config.override_builder_configs_test_data(
+          ec_branch_builder_configs,
+          step_name='checking attestation eligibility'),
+      api.cros_build_api.set_api_return(
+          'upload artifacts.call artifacts service', 'ArtifactsService/Get',
+          '{}'),
+      api.cros_build_api.set_api_return(
+          'upload artifacts', 'FirmwareService/BundleFirmwareArtifacts',
+          ZEPHYR_ARTIFACTS),
+      api.path.files_exist(api.path.cleanup_dir /
+                           'artifacts_tmp_1/firmware_metadata.jsonpb'),
+      api.step_data('reading metadata.read fw metadata',
+                    api.file.read_proto(ZEPHYR_METADATA)),
+      api.post_check(
+          post_process.LogContains,
+          'publish firmware pointers',
+          'input',
+          [
+              '"object_path": "brox/firmware-ec-R160-16905.2.B/LATEST"',
+              '"object_path": "brox/EC-BUILDER-brox"',
+              '"object_path": "rex/EC-BUILDER-karis"',
+              '"object_path": "rex/EC-BUILDER-screebo"',
+              '"value": "firmware-ec-R160-16905.2.B"',
+          ],
+      ),
+      api.post_check(
+          post_process.LogDoesNotContain,
+          'publish firmware pointers',
+          'input',
+          ['EC_elf', 'AP-BUILDER', 'ANDROID-BUILDER'],
+      ),
+      api.post_process(post_process.DropExpectation),
+      builder='firmware-ec-R160-16905.2.B-branch',
+      input_properties={
+          'firmware_location': common_pb2.PLATFORM_ZEPHYR,
+          '$chromeos/firmware_pointers': {
+              'publish_builder_pointers': True,
+          },
+      },
+  )
+
+  yield test(
+      'skip-pointers-with-gerrit-changes',
+      api.cros_infra_config.override_builder_configs_test_data(
+          ec_branch_builder_configs,
+          step_name='checking attestation eligibility'),
+      api.cros_build_api.set_api_return(
+          'upload artifacts.call artifacts service', 'ArtifactsService/Get',
+          '{}'),
+      api.cros_build_api.set_api_return(
+          'upload artifacts', 'FirmwareService/BundleFirmwareArtifacts',
+          ZEPHYR_CONFIG_ARTIFACTS),
+      api.path.files_exist(api.path.cleanup_dir /
+                           'artifacts_tmp_1/firmware_metadata.jsonpb'),
+      api.step_data('reading metadata.read fw metadata',
+                    api.file.read_proto(ZEPHYR_METADATA)),
+      api.post_check(post_process.MustRun, 'publish target configs.write rows'),
+      api.post_check(post_process.DoesNotRun, 'publish firmware pointers'),
+      api.post_process(post_process.DropExpectation),
+      builder='firmware-ec-R160-16905.2.B-branch',
+      extra_changes=[
+          bb_common_pb2.GerritChange(
+              host='chromium-review.googlesource.com',
+              project='chromiumos/platform/ec',
+              change=12345,
+              patchset=1,
+          ),
+      ],
+      input_properties={
+          'firmware_location': common_pb2.PLATFORM_ZEPHYR,
+          '$chromeos/firmware_pointers': {
+              'publish_builder_pointers': True,
+          },
+      },
+  )
+
+  yield test(
+      'publish-pointers-when-firmware-config-fails',
+      api.cros_infra_config.override_builder_configs_test_data(
+          ec_branch_builder_configs,
+          step_name='checking attestation eligibility'),
+      api.cros_build_api.set_api_return(
+          'upload artifacts.call artifacts service', 'ArtifactsService/Get',
+          '{}'),
+      api.cros_build_api.set_api_return(
+          'upload artifacts', 'FirmwareService/BundleFirmwareArtifacts',
+          ZEPHYR_CONFIG_ARTIFACTS),
+      api.path.files_exist(api.path.cleanup_dir /
+                           'artifacts_tmp_1/firmware_metadata.jsonpb'),
+      api.step_data('reading metadata.read fw metadata',
+                    api.file.read_proto(ZEPHYR_METADATA)),
+      api.step_data('publish target configs.write rows', retcode=1),
+      api.post_check(post_process.MustRun,
+                     'publish firmware pointers.update pointers'),
+      api.post_process(post_process.DropExpectation),
+      builder='firmware-ec-R160-16905.2.B-branch',
+      status='FAILURE',
+      input_properties={
+          'firmware_location': common_pb2.PLATFORM_ZEPHYR,
+          '$chromeos/firmware_pointers': {
+              'publish_builder_pointers': True,
+          },
+      },
+  )
+
   # Regression test for b/594867851: boardless FIRMWARE_TARBALL artifacts
   # publish under _shared/<builder>/<version>/ instead of bucket root, while
   # FIRMWARE_TARBALL_INFO and FIRMWARE_TOKEN_DATABASE stay in
@@ -3047,6 +3271,12 @@ def GenTests(api):
       api.step_data('reading metadata.read fw metadata',
                     api.file.read_proto(noboard_metadata)),
       api.post_check(_check_noboard_publish),
+      api.post_check(
+          post_process.LogDoesNotContain,
+          'publish firmware pointers',
+          'input',
+          ['_shared', 'servo_v4'],
+      ),
       api.post_process(post_process.DropExpectation),
       builder='firmware-brox-16080.B-branch',
       input_properties={

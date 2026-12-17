@@ -4994,6 +4994,95 @@
   },
   {
     "cmd": [],
+    "name": "push per device FW.publish firmware pointers",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@1@@@",
+      "@@@STEP_LOG_LINE@input@{@@@",
+      "@@@STEP_LOG_LINE@input@  \"bucket\": \"firmware-image-archive\",@@@",
+      "@@@STEP_LOG_LINE@input@  \"updates\": [@@@",
+      "@@@STEP_LOG_LINE@input@    {@@@",
+      "@@@STEP_LOG_LINE@input@      \"kind\": \"LATEST\",@@@",
+      "@@@STEP_LOG_LINE@input@      \"object_path\": \"target/fw-atlas-postsubmit/LATEST\",@@@",
+      "@@@STEP_LOG_LINE@input@      \"value\": \"15236.0.0\"@@@",
+      "@@@STEP_LOG_LINE@input@    }@@@",
+      "@@@STEP_LOG_LINE@input@  ]@@@",
+      "@@@STEP_LOG_LINE@input@}@@@",
+      "@@@STEP_LOG_END@input@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "luci-auth",
+      "token",
+      "-scopes",
+      "https://www.googleapis.com/auth/devstorage.read_write",
+      "-lifetime",
+      "3m"
+    ],
+    "cwd": "[CLEANUP]/chromiumos_workspace",
+    "env_suffixes": {
+      "DEPOT_TOOLS_UPDATE": [
+        "0"
+      ],
+      "PATH": [
+        "RECIPE_REPO[depot_tools]"
+      ]
+    },
+    "infra_step": true,
+    "luci_context": {
+      "realm": {
+        "name": "chromeos:postsubmit"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "push per device FW.publish firmware pointers.get access token for default account",
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@2@@@"
+    ]
+  },
+  {
+    "cmd": [
+      "RECIPE_MODULE[chromeos::firmware_pointers]/resources/update_gcs_pointers.py",
+      "--token-file",
+      "extra.secret.token.should.not.be.logged",
+      "--input-json",
+      "{\"bucket\": \"firmware-image-archive\", \"updates\": [{\"kind\": \"LATEST\", \"object_path\": \"target/fw-atlas-postsubmit/LATEST\", \"value\": \"15236.0.0\"}]}"
+    ],
+    "cwd": "[CLEANUP]/chromiumos_workspace",
+    "env_suffixes": {
+      "DEPOT_TOOLS_UPDATE": [
+        "0"
+      ],
+      "PATH": [
+        "RECIPE_REPO[depot_tools]"
+      ]
+    },
+    "luci_context": {
+      "realm": {
+        "name": "chromeos:postsubmit"
+      },
+      "resultdb": {
+        "current_invocation": {
+          "name": "invocations/build:8945511751514863184",
+          "update_token": "token"
+        },
+        "hostname": "rdbhost"
+      }
+    },
+    "name": "push per device FW.publish firmware pointers.update pointers",
+    "timeout": 600,
+    "~followup_annotations": [
+      "@@@STEP_NEST_LEVEL@2@@@"
+    ]
+  },
+  {
+    "cmd": [],
     "name": "build status pubsub update (5)",
     "~followup_annotations": [
       "@@@STEP_LOG_LINE@message@{@@@",

@@ -18,7 +18,7 @@ from PB.chromite.api.firmware import FirmwareArtifactInfo
 from PB.chromite.api.packages import GetTargetVersionsResponse
 from PB.chromite.api.sysroot import Sysroot
 from PB.chromiumos import common as common_pb2
-from PB.chromiumos.builder_config import BuilderConfig
+from PB.chromiumos.builder_config import BuilderConfig, BuilderConfigs
 from PB.chromiumos.build_report import BuildReport
 from PB.go.chromium.org.luci.buildbucket.proto import common
 from PB.recipe_engine import result as result_pb2
@@ -51,6 +51,7 @@ DEPS = [
     'easy',
     'failures',
     'firmware_config',
+    'firmware_pointers',
     'gcloud',
     'git',
     'metadata_json',
@@ -760,8 +761,11 @@ class FirmwareBuilder():
       if self._is_after('7618.0.0'):
         default_types.append(common_pb2.IMAGE_TYPE_ACCESSORY_RWSIG)
 
-      bucket = ('gs://chromeos-throw-away-bucket'
-                if staging else 'gs://firmware-image-archive')
+      if staging:
+        bucket_name = 'chromeos-throw-away-bucket'
+      else:
+        bucket_name = 'firmware-image-archive'
+      bucket = f'gs://{bucket_name}'
       builder_name = self.m.buildbucket.build.builder.builder
       builder_name = builder_name.removesuffix('-branch')
       dest_dir = f'{bucket}/{board}/{builder_name}/{self._bcs_version.platform_version}'
@@ -818,6 +822,22 @@ class FirmwareBuilder():
                   ],
               )
               self._uploaded_per_device_fw_paths[dest_path] = board
+
+      if (not self.m.cv.active and not self.m.src_state.gerrit_changes and
+          tar_list):
+        tarball_names = [self.m.path.basename(source) for source in tar_list]
+        targets_by_kind = (
+            self.m.firmware_pointers.extract_targets_from_tarballs(
+                tarball_names,
+                avb_enabled=self.properties.avb_enabled,
+                include_ec=not self.properties.avb_enabled,
+            ))
+        self.m.firmware_pointers.publish(
+            bucket_name,
+            builder_name,
+            self._bcs_version.platform_version,
+            {board: targets_by_kind},
+        )
 
   def _push_image(self, build_target, artifact_dir):
     """Push images."""
@@ -1326,6 +1346,8 @@ def GenTests(api):
       api.post_check(post_process.DoesNotRun, 'create buildspec'),
       api.post_check(post_process.DoesNotRun, 'snoop: report_stage'),
       api.post_check(post_process.DoesNotRun, 'publish target configs'),
+      api.post_check(post_process.DoesNotRun,
+                     'push per device FW.publish firmware pointers'),
       suite_scheduling(False), cq=True)
 
   yield test(
@@ -1450,6 +1472,8 @@ def GenTests(api):
                      'push per device FW.adlrvp_n.gcloud storage cp'),
       api.post_check(post_process.MustRun,
                      'push per device FW.anraggar.EC_elf.gcloud storage cp'),
+      api.post_check(post_process.DoesNotRun,
+                     'push per device FW.publish firmware pointers'),
       api.post_process(post_process.DropExpectation),
       status='FAILURE',
   )
@@ -1528,4 +1552,135 @@ def GenTests(api):
                      'skipped (already exists in GCS)'),
       api.post_process(post_process.DropExpectation),
       mock_ls_exists=True,
+  )
+
+  pointer_artifacts = BuilderConfig.Artifacts(
+      artifacts_gs_bucket='chromeos-image-archive',
+      artifacts_info=common_pb2.ArtifactsByService(
+          firmware=common_pb2.ArtifactsByService.Firmware(
+              output_artifacts=[
+                  common_pb2.ArtifactsByService.Firmware.ArtifactInfo(
+                      artifact_types=[
+                          'FIRMWARE_TARBALL',
+                          'FIRMWARE_TARBALL_INFO',
+                      ],
+                      gs_locations=[
+                          'chromeos-image-archive/{builder_name}-firmware/'
+                          '{legacy_version}/{target}',
+                      ],
+                  ),
+              ],
+          ),
+      ),
+  )
+  pointer_builder_configs = BuilderConfigs(builder_configs=[
+      BuilderConfig(
+          id=BuilderConfig.Id(
+              name='firmware-nissa-target-nissa-15217.B-branch',
+              bucket='postsubmit',
+              type=BuilderConfig.Id.POSTSUBMIT,
+          ),
+          build=BuilderConfig.Build(apply_gerrit_changes=True),
+          artifacts=pointer_artifacts,
+      ),
+      BuilderConfig(
+          id=BuilderConfig.Id(
+              name='firmware-android-brya-14505.885.B-branch',
+              bucket='postsubmit',
+              type=BuilderConfig.Id.POSTSUBMIT,
+          ),
+          artifacts=pointer_artifacts,
+      ),
+  ])
+
+  yield test(
+      'publish-ap-and-ec-pointers',
+      api.cros_infra_config.override_builder_configs_test_data(
+          pointer_builder_configs,
+          step_name='checking attestation eligibility'),
+      api.post_check(
+          post_process.LogContains,
+          'push per device FW.publish firmware pointers',
+          'input',
+          [
+              '"object_path": '
+              '"nissa/firmware-nissa-target-nissa-15217.B/LATEST"',
+              '"object_path": "nissa/AP-BUILDER-adlrvp_n"',
+              '"object_path": "nissa/EC-BUILDER-adl_ish_lite"',
+              '"value": "firmware-nissa-target-nissa-15217.B"',
+          ],
+      ),
+      api.post_check(
+          post_process.LogDoesNotContain,
+          'push per device FW.publish firmware pointers',
+          'input',
+          ['anraggar', 'ANDROID-BUILDER'],
+      ),
+      api.post_process(post_process.DropExpectation),
+      builder='firmware-nissa-target-nissa-15217.B-branch',
+      target='nissa',
+      input_properties={
+          '$chromeos/firmware_pointers': {
+              'publish_builder_pointers': True,
+          },
+      },
+  )
+
+  yield test(
+      'publish-android-pointers-skips-ec',
+      api.cros_infra_config.override_builder_configs_test_data(
+          pointer_builder_configs,
+          step_name='checking attestation eligibility'),
+      api.post_check(
+          post_process.LogContains,
+          'push per device FW.publish firmware pointers',
+          'input',
+          [
+              '"object_path": "brya/firmware-android-brya-14505.885.B/LATEST"',
+              '"object_path": "brya/ANDROID-BUILDER-adlrvp_n"',
+              '"value": "firmware-android-brya-14505.885.B"',
+          ],
+      ),
+      api.post_check(
+          post_process.LogDoesNotContain,
+          'push per device FW.publish firmware pointers',
+          'input',
+          ['EC-BUILDER', 'AP-BUILDER'],
+      ),
+      api.post_process(post_process.DropExpectation),
+      builder='firmware-android-brya-14505.885.B-branch',
+      target='brya',
+      input_properties={
+          'avb_enabled': True,
+          '$chromeos/firmware_pointers': {
+              'publish_builder_pointers': True,
+          },
+      },
+  )
+
+  yield test(
+      'skip-pointers-with-gerrit-changes',
+      api.cros_infra_config.override_builder_configs_test_data(
+          pointer_builder_configs,
+          step_name='checking attestation eligibility'),
+      api.post_check(post_process.MustRun,
+                     'push per device FW.adl_ish_lite.EC.gcloud storage cp'),
+      api.post_check(post_process.DoesNotRun,
+                     'push per device FW.publish firmware pointers'),
+      api.post_process(post_process.DropExpectation),
+      builder='firmware-nissa-target-nissa-15217.B-branch',
+      target='nissa',
+      extra_changes=[
+          common.GerritChange(
+              host='chromium-review.googlesource.com',
+              project='chromiumos/platform/ec',
+              change=12345,
+              patchset=1,
+          ),
+      ],
+      input_properties={
+          '$chromeos/firmware_pointers': {
+              'publish_builder_pointers': True,
+          },
+      },
   )
