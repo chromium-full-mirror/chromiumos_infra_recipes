@@ -10971,9 +10971,9 @@
     "name": "create test service containers.cached container info from gcs",
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@1@@@",
-      "@@@STEP_SUMMARY_TEXT@cached test container found at :'gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json'@@@",
+      "@@@STEP_SUMMARY_TEXT@cached test container found at :'gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json'@@@",
       "@@@STEP_LOG_LINE@related gcs files@@@@",
-      "@@@STEP_LOG_LINE@related gcs files@            gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json@@@",
+      "@@@STEP_LOG_LINE@related gcs files@            gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json@@@",
       "@@@STEP_LOG_LINE@related gcs files@      @@@",
       "@@@STEP_LOG_END@related gcs files@@@"
     ]
@@ -10995,7 +10995,7 @@
       "RECIPE_REPO[depot_tools]/gsutil.py",
       "----",
       "ls",
-      "gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337"
+      "gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337"
     ],
     "cwd": "[CLEANUP]/chromiumos_workspace",
     "infra_step": true,
@@ -11016,14 +11016,14 @@
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@3@@@",
       "@@@STEP_LOG_LINE@raw_io.output_text[ls results]@@@@",
-      "@@@STEP_LOG_LINE@raw_io.output_text[ls results]@            gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json@@@",
+      "@@@STEP_LOG_LINE@raw_io.output_text[ls results]@            gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json@@@",
       "@@@STEP_LOG_LINE@raw_io.output_text[ls results]@      @@@",
       "@@@STEP_LOG_END@raw_io.output_text[ls results]@@@"
     ]
   },
   {
     "cmd": [],
-    "name": "create test service containers.cached container info from gcs.attempt-1.reading cached container info from gs path: gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json",
+    "name": "create test service containers.cached container info from gcs.attempt-1.reading cached container info from gs path: gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json",
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@3@@@",
       "@@@STEP_LOG_LINE@cached container gcs@{\"status\": \"completed\"}@@@",
@@ -11039,7 +11039,7 @@
       "RECIPE_REPO[depot_tools]/gsutil.py",
       "----",
       "cat",
-      "gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json"
+      "gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json"
     ],
     "cwd": "[CLEANUP]/chromiumos_workspace",
     "infra_step": true,
@@ -11055,7 +11055,7 @@
         "hostname": "rdbhost"
       }
     },
-    "name": "create test service containers.cached container info from gcs.attempt-1.reading cached container info from gs path: gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json.gsutil cat",
+    "name": "create test service containers.cached container info from gcs.attempt-1.reading cached container info from gs path: gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json.gsutil cat",
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@4@@@",
       "@@@STEP_LOG_LINE@raw_io.output_text[cat results]@{\"status\": \"completed\"}@@@",

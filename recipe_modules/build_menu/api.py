@@ -1191,8 +1191,18 @@ class BuildMenuApi(recipe_api.RecipeApi):
       presentation.step_summary_text = 'no cached container found at timeout, builder should build fresh container and upload to gcs'
       return None
 
+  def _cft_container_cache_path(self, parent_build_id, public, is_cq):
+    """Returns the GCS directory path for cached CFT container metadata."""
+    parts = ['cft-container-json']
+    if is_cq:
+      parts.append('cq')
+    parts.append('public' if public else 'private')
+    parts.append(parent_build_id)
+    return self.m.path.join(*parts)
+
   def _update_container_info_gcs(self, status, parent_build_id, public,
-                                 build_test_container_response=None):
+                                 build_test_container_response=None,
+                                 is_cq=False):
     """Updates gcs with test service container info and build status
 
     If builder is creating fresh docker containers, then it should update gcs
@@ -1204,6 +1214,7 @@ class BuildMenuApi(recipe_api.RecipeApi):
       parent_build_id (str): Unique gspath prefix where file will be updated
       public (bool): Build type manifest info, can be public or private
       build_test_container_response (BuildTestServiceContainersResponse): BuildTestServiceContainersResponse or None
+      is_cq (bool): Whether this build is a CQ build
 
     Returns:
       None
@@ -1223,14 +1234,9 @@ class BuildMenuApi(recipe_api.RecipeApi):
         file_path = tmp_dir.joinpath(str(build_id) + '.json')
         self.m.file.write_json('Writing response', file_path,
                                container_build_update)
-      if public:  # pragma: no cover
-        gs_path = self.m.path.join('cft-container-json', 'public',
-                                   parent_build_id,
-                                   str(build_id) + '.json')
-      else:
-        gs_path = self.m.path.join('cft-container-json', 'private',
-                                   parent_build_id,
-                                   str(build_id) + '.json')
+      gs_path = self.m.path.join(
+          self._cft_container_cache_path(parent_build_id, public, is_cq),
+          str(build_id) + '.json')
       self.m.gsutil.upload(file_path, 'chromeos-image-archive', gs_path)
       presentation.logs[
           'gs upload path'] = 'gs://chromeos-image-archive/' + gs_path
@@ -1309,10 +1315,10 @@ class BuildMenuApi(recipe_api.RecipeApi):
           parent_build_id = self.m.cros_tags.get_single_value(
               'parent_buildbucket_id') or 'led-launch-' + self.m.uuid.random()
           public = builder_config.general.manifest == BuilderConfig.General.PUBLIC
-          if public:
-            cached_container_gs_path = 'gs://chromeos-image-archive/cft-container-json/public/' + parent_build_id
-          else:
-            cached_container_gs_path = 'gs://chromeos-image-archive/cft-container-json/private/' + parent_build_id
+          is_cq = builder_config.id.type == BuilderConfig.Id.CQ
+          cached_container_gs_path = (
+              'gs://chromeos-image-archive/' +
+              self._cft_container_cache_path(parent_build_id, public, is_cq))
           # if test train then reduce it to 5 seconds to explore all code path for 100% code coverage
           timeout = 1 * 25 * 60 if self.m.cros_tags.get_single_value(
               'parent_buildbucket_id') else 5
@@ -1332,7 +1338,8 @@ class BuildMenuApi(recipe_api.RecipeApi):
             if cft_cache_build_enabled:
               self._update_container_info_gcs(
                   status='started', parent_build_id=parent_build_id,
-                  public=public, build_test_container_response=None)
+                  public=public, build_test_container_response=None,
+                  is_cq=is_cq)
             BuildTestServiceContainers = \
               self.m.cros_build_api.TestService.BuildTestServiceContainers
             version = self.container_version
@@ -1346,7 +1353,8 @@ class BuildMenuApi(recipe_api.RecipeApi):
             if cft_cache_build_enabled:
               self._update_container_info_gcs(
                   status='completed', parent_build_id=parent_build_id,
-                  public=public, build_test_container_response=response)
+                  public=public, build_test_container_response=response,
+                  is_cq=is_cq)
 
           # Set up links to built containers.
           container_metadata = ContainerMetadata()

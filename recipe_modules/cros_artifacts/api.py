@@ -1038,11 +1038,18 @@ class CrosArtifactsApi(recipe_api.RecipeApi):
               if self.upload_artifact_prov_generation_fatal:
                 raise exp
 
+      # Prefix-scoped IAM conditions on chromeos-image-archive (and create-only
+      # IAM on firmware-image-archive) reject gsutil parallel composite upload
+      # temp components written under gsutil/tmp/parallel_composite_uploads/ at
+      # the bucket root.
+      parallel_upload = gs_bucket not in (
+          'chromeos-image-archive',
+          'firmware-image-archive',
+      )
       for retries in range(3):
         try:
           self.m.gsutil(['rsync', '-r', outpath, upload_uri],
-                        parallel_upload=gs_bucket != 'firmware-image-archive',
-                        multithreaded=True,
+                        parallel_upload=parallel_upload, multithreaded=True,
                         timeout=self.test_api.gsutil_timeout_seconds)
           break
         except recipe_api.StepFailure as ex:

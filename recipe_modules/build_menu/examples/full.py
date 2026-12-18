@@ -5,6 +5,8 @@
 # pylint: disable=missing-module-docstring
 # TODO(b/303696694): Add a simple docstring here.
 
+import re
+
 from google.protobuf import json_format
 
 from PB.chromite.api import depgraph
@@ -103,10 +105,10 @@ def step_data_complete_cached_container_gcs(api):
   step_data_ls_attempt_1 = api.step_data(
       'create test service containers.cached container info from gcs.attempt-1.gsutil list',
       stdout=api.raw_io.output_text('''
-            gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json
+            gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json
       '''), retcode=0)
   step_data_cat_attempt_1 = api.step_data(
-      'create test service containers.cached container info from gcs.attempt-1.reading cached container info from gs path: gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json.gsutil cat',
+      'create test service containers.cached container info from gcs.attempt-1.reading cached container info from gs path: gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json.gsutil cat',
       stdout=api.raw_io.output_text(test_data_complete))
   return step_data_ls_attempt_1, step_data_cat_attempt_1
 
@@ -118,26 +120,26 @@ def step_data_incomplete_cached_container_gcs(api):
   step_data_ls_attempt_1 = api.step_data(
       'create test service containers.cached container info from gcs.attempt-1.gsutil list',
       stdout=api.raw_io.output_text('''
-            gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json
+            gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json
       '''), retcode=0)
   step_data_cat_attempt_1 = api.step_data(
-      'create test service containers.cached container info from gcs.attempt-1.reading cached container info from gs path: gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json.gsutil cat',
+      'create test service containers.cached container info from gcs.attempt-1.reading cached container info from gs path: gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json.gsutil cat',
       stdout=api.raw_io.output_text(test_data_incomplete))
   step_data_ls_attempt_2 = api.step_data(
       'create test service containers.cached container info from gcs.attempt-2.gsutil list',
       stdout=api.raw_io.output_text('''
-            gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json
+            gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json
       '''), retcode=0)
   step_data_cat_attempt_2 = api.step_data(
-      'create test service containers.cached container info from gcs.attempt-2.reading cached container info from gs path: gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json.gsutil cat',
+      'create test service containers.cached container info from gcs.attempt-2.reading cached container info from gs path: gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json.gsutil cat',
       stdout=api.raw_io.output_text(test_data_incomplete))
   step_data_ls_attempt_3 = api.step_data(
       'create test service containers.cached container info from gcs.attempt-3.gsutil list',
       stdout=api.raw_io.output_text('''
-            gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json
+            gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json
       '''), retcode=0)
   step_data_cat_attempt_3 = api.step_data(
-      'create test service containers.cached container info from gcs.attempt-3.reading cached container info from gs path: gs://chromeos-image-archive/cft-container-json/8766842719767962417/led.json.gsutil cat',
+      'create test service containers.cached container info from gcs.attempt-3.reading cached container info from gs path: gs://chromeos-image-archive/cft-container-json/cq/private/8766842719767962417/led.json.gsutil cat',
       stdout=api.raw_io.output_text(test_data_incomplete))
   return step_data_ls_attempt_1, step_data_cat_attempt_1, step_data_ls_attempt_2, step_data_cat_attempt_2, step_data_ls_attempt_3, step_data_cat_attempt_3
 
@@ -246,6 +248,79 @@ def GenTests(api):
       api.cros_version.workspace_version('R126-15870.0.0'),
       cq=True,
       build_target='atlas',
+      experiments=['chromeos.build_cq.cft_cache_build'],
+  )
+
+  yield api.build_menu.test(
+      'non-cq-build-with-cft-cache-private',
+      api.properties(
+          **api.test_util.build_menu_properties(
+              build_target_name='eve',
+              container_version_format=(
+                  '{staging?}{build-target}-postsubmit.{cros-version}-{bbid}'),
+          ),
+      ),
+      api.cros_version.workspace_version('R126-15870.0.0'),
+      api.post_check(
+          post_process.StepCommandContains,
+          'create test service containers.cached container info from gcs.attempt-1.gsutil list',
+          [
+              re.compile(
+                  r'^gs://chromeos-image-archive/cft-container-json/private/')
+          ],
+      ),
+      api.post_check(
+          post_process.LogContains,
+          'create test service containers.update test service container build progress as: started',
+          'gs upload path',
+          ['gs://chromeos-image-archive/cft-container-json/private/'],
+      ),
+      api.post_check(
+          post_process.LogContains,
+          'create test service containers.update test service container build progress as: completed',
+          'gs upload path',
+          ['gs://chromeos-image-archive/cft-container-json/private/'],
+      ),
+      api.post_process(post_process.DropExpectation),
+      cq=False,
+      build_target='eve',
+      builder_name='eve-android-uprev',
+      experiments=['chromeos.build_cq.cft_cache_build'],
+  )
+
+  yield api.build_menu.test(
+      'cq-build-with-cft-cache-public',
+      api.properties(
+          **api.test_util.build_menu_properties(
+              build_target_name='amd64-generic',
+              container_version_format=(
+                  '{staging?}{build-target}-cq.{cros-version}-{bbid}'),
+          ),
+      ),
+      api.cros_version.workspace_version('R126-15870.0.0'),
+      api.post_check(
+          post_process.StepCommandContains,
+          'create test service containers.cached container info from gcs.attempt-1.gsutil list',
+          [
+              re.compile(
+                  r'^gs://chromeos-image-archive/cft-container-json/cq/public/')
+          ],
+      ),
+      api.post_check(
+          post_process.LogContains,
+          'create test service containers.update test service container build progress as: started',
+          'gs upload path',
+          ['gs://chromeos-image-archive/cft-container-json/cq/public/'],
+      ),
+      api.post_check(
+          post_process.LogContains,
+          'create test service containers.update test service container build progress as: completed',
+          'gs upload path',
+          ['gs://chromeos-image-archive/cft-container-json/cq/public/'],
+      ),
+      api.post_process(post_process.DropExpectation),
+      cq=True,
+      build_target='amd64-generic',
       experiments=['chromeos.build_cq.cft_cache_build'],
   )
 

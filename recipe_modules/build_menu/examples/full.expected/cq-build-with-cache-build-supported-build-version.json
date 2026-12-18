@@ -10999,7 +10999,7 @@
       "RECIPE_REPO[depot_tools]/gsutil.py",
       "----",
       "ls",
-      "gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337"
+      "gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337"
     ],
     "cwd": "[CLEANUP]/chromiumos_workspace",
     "infra_step": true,
@@ -11027,7 +11027,7 @@
     "name": "create test service containers.update test service container build progress as: started",
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@1@@@",
-      "@@@STEP_LOG_LINE@gs upload path@gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json@@@",
+      "@@@STEP_LOG_LINE@gs upload path@gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json@@@",
       "@@@STEP_LOG_END@gs upload path@@@"
     ]
   },
@@ -11080,7 +11080,7 @@
       "----",
       "cp",
       "[CLEANUP]/cft-builder-json_tmp_1/8945511751514863184.json",
-      "gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json"
+      "gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json"
     ],
     "cwd": "[CLEANUP]/chromiumos_workspace",
     "infra_step": true,
@@ -11099,8 +11099,8 @@
     "name": "create test service containers.update test service container build progress as: started.gsutil upload",
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@2@@@",
-      "@@@STEP_LINK@gsutil.upload@https://storage.cloud.google.com/chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json@@@",
-      "@@@SET_BUILD_PROPERTY@gsutil_urls@{\"create test service containers|update test service container build progress as: started|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"upload sources metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/sources.jsonpb\"}@@@"
+      "@@@STEP_LINK@gsutil.upload@https://storage.cloud.google.com/chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json@@@",
+      "@@@SET_BUILD_PROPERTY@gsutil_urls@{\"create test service containers|update test service container build progress as: started|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"upload sources metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/sources.jsonpb\"}@@@"
     ]
   },
   {
@@ -11333,7 +11333,7 @@
     "name": "create test service containers.update test service container build progress as: completed",
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@1@@@",
-      "@@@STEP_LOG_LINE@gs upload path@gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json@@@",
+      "@@@STEP_LOG_LINE@gs upload path@gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json@@@",
       "@@@STEP_LOG_END@gs upload path@@@"
     ]
   },
@@ -11386,7 +11386,7 @@
       "----",
       "cp",
       "[CLEANUP]/cft-builder-json_tmp_2/8945511751514863184.json",
-      "gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json"
+      "gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json"
     ],
     "cwd": "[CLEANUP]/chromiumos_workspace",
     "infra_step": true,
@@ -11405,8 +11405,8 @@
     "name": "create test service containers.update test service container build progress as: completed.gsutil upload",
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@2@@@",
-      "@@@STEP_LINK@gsutil.upload@https://storage.cloud.google.com/chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json@@@",
-      "@@@SET_BUILD_PROPERTY@gsutil_urls@{\"create test service containers|update test service container build progress as: completed|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|update test service container build progress as: started|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"upload sources metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/sources.jsonpb\"}@@@"
+      "@@@STEP_LINK@gsutil.upload@https://storage.cloud.google.com/chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json@@@",
+      "@@@SET_BUILD_PROPERTY@gsutil_urls@{\"create test service containers|update test service container build progress as: completed|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|update test service container build progress as: started|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"upload sources metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/sources.jsonpb\"}@@@"
     ]
   },
   {
@@ -11489,7 +11489,7 @@
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@2@@@",
       "@@@STEP_LINK@gsutil.upload@https://storage.cloud.google.com/chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/containers.jsonpb@@@",
-      "@@@SET_BUILD_PROPERTY@gsutil_urls@{\"create test service containers|update test service container build progress as: completed|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|update test service container build progress as: started|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|upload container metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/containers.jsonpb\", \"upload sources metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/sources.jsonpb\"}@@@"
+      "@@@SET_BUILD_PROPERTY@gsutil_urls@{\"create test service containers|update test service container build progress as: completed|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|update test service container build progress as: started|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|upload container metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/containers.jsonpb\", \"upload sources metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/sources.jsonpb\"}@@@"
     ]
   },
   {
@@ -11821,7 +11821,7 @@
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@2@@@",
       "@@@STEP_LINK@gsutil.upload@https://storage.cloud.google.com/chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/test_metadata.jsonpb@@@",
-      "@@@SET_BUILD_PROPERTY@gsutil_urls@{\"create test service containers|update test service container build progress as: completed|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|update test service container build progress as: started|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|upload container metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/containers.jsonpb\", \"create test service containers|upload test_metadata metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/test_metadata.jsonpb\", \"upload sources metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/sources.jsonpb\"}@@@"
+      "@@@SET_BUILD_PROPERTY@gsutil_urls@{\"create test service containers|update test service container build progress as: completed|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|update test service container build progress as: started|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|upload container metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/containers.jsonpb\", \"create test service containers|upload test_metadata metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/test_metadata.jsonpb\", \"upload sources metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/sources.jsonpb\"}@@@"
     ]
   },
   {
@@ -12157,7 +12157,7 @@
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@2@@@",
       "@@@STEP_LINK@gsutil.upload@https://storage.cloud.google.com/chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/test_harness_metadata.jsonpb@@@",
-      "@@@SET_BUILD_PROPERTY@gsutil_urls@{\"create test service containers|update test service container build progress as: completed|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|update test service container build progress as: started|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|upload container metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/containers.jsonpb\", \"create test service containers|upload test_harness_metadata metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/test_harness_metadata.jsonpb\", \"create test service containers|upload test_metadata metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/test_metadata.jsonpb\", \"upload sources metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/sources.jsonpb\"}@@@"
+      "@@@SET_BUILD_PROPERTY@gsutil_urls@{\"create test service containers|update test service container build progress as: completed|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|update test service container build progress as: started|gsutil upload\": \"gs://chromeos-image-archive/cft-container-json/cq/private/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json\", \"create test service containers|upload container metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/containers.jsonpb\", \"create test service containers|upload test_harness_metadata metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/test_harness_metadata.jsonpb\", \"create test service containers|upload test_metadata metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/test_metadata.jsonpb\", \"upload sources metadata|gsutil upload\": \"gs://chromeos-throwaway/atlas-cq/R126-15870.0.0-101-8945511751514863184/metadata/sources.jsonpb\"}@@@"
     ]
   },
   {
