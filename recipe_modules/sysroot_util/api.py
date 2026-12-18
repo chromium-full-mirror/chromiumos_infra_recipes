@@ -129,8 +129,8 @@ class SysrootUtilApi(recipe_api.RecipeApi):
       snapshot_shas = self.m.cros_source.fetch_snapshot_shas(count=5)
       lookup_data = prebuilts_cloud_pb2.BinhostLookupServiceData(
           snapshot_shas=snapshot_shas,
-          private=self.m.cros_infra_config.config_or_default.artifacts.prebuilts
-          == builder_config_pb2.BuilderConfig.Artifacts.PRIVATE,
+          private=self.m.cros_infra_config.config_or_default.general.manifest ==
+          builder_config_pb2.BuilderConfig.General.PRIVATE,
           is_staging=self.m.cros_infra_config.is_staging)
 
       create_sysroot_response = self.m.cros_build_api.SysrootService.Create(
@@ -237,7 +237,9 @@ class SysrootUtilApi(recipe_api.RecipeApi):
               log_dir=remoteexec_log_dir)
 
         snapshot_shas = self.m.cros_source.fetch_snapshot_shas(count=5)
-        is_private = config.artifacts.prebuilts == builder_config_pb2.BuilderConfig.Artifacts.PRIVATE
+        is_private = (
+            config.general.manifest ==
+            builder_config_pb2.BuilderConfig.General.PRIVATE)
 
         # Get the current datetime, or use a constant value for testing.
         timeout_timestamp = None
