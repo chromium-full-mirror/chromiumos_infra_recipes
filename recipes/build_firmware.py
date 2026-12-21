@@ -91,6 +91,15 @@ _COVERAGE_BUILDER_DIRS = {
     common_pb2.PLATFORM_AP: ('src', 'platform', 'rules_cros_firmware', 'ap'),
 }
 
+# Firmware locations whose non-CQ sharded builds produce per-shard artifact
+# bundles that coordinator shard 0 merges and publishes. Test-only locations
+# such as PLATFORM_RENODE stay on the lightweight coordinator path.
+_BUNDLE_MERGE_LOCATIONS = frozenset({
+    common_pb2.PLATFORM_ZEPHYR,
+    common_pb2.PLATFORM_AP,
+})
+
+
 def UploadTestResults(api, location, builder_name):
   if location == common_pb2.PLATFORM_ZEPHYR:
     cros_src_path = api.cros_source.workspace_path
@@ -464,9 +473,10 @@ def RunSteps(api, properties):
         builds = api.buildbucket.schedule(requests, include_sub_invs=False)
 
         # Wait for them and collect outputs
-        needs_merge = (
-            properties.code_coverage or
-            (not legacy_coord and location == common_pb2.PLATFORM_ZEPHYR))
+        merge_bundles = (not legacy_coord and
+                         config.id.type != BuilderConfig.Id.CQ and
+                         location in _BUNDLE_MERGE_LOCATIONS)
+        needs_merge = properties.code_coverage or merge_bundles
         margin = 30 * 60 if needs_merge else 5 * 60
         collect_timeout = (
             max(
@@ -601,7 +611,7 @@ def RunSteps(api, properties):
             pres.status = api.step.FAILURE
             raise api.step.StepFailure(f"shards failed: {','.join(failed_ids)}")
 
-          if not legacy_coord and location == common_pb2.PLATFORM_ZEPHYR:
+          if merge_bundles:
             shard_entries, missing_ids, shard_binary_sizes = (
                 _extract_shard_bundle_entries(completed_builds))
             if missing_ids:
@@ -1042,6 +1052,42 @@ def _invoke_signing_for_current_build(builder_name, uploaded_artifacts,
   valid_builder = builder_name in properties.signing_allowed_builder_names and properties.sign_image_properties
   artifact_upload_succeeded = uploaded_artifacts and len(uploaded_artifacts) > 2
   return valid_builder and artifact_upload_succeeded
+
+
+def _check_shard_collect_timeout(check: Any, steps: Mapping[str, Any],
+                                 expected_timeout: int) -> None:
+  """Verifies `collect shard builds.wait` received `expected_timeout`."""
+  step = steps['schedule and wait for shards.collect shard builds.wait']
+  check(step.timeout == expected_timeout)
+
+
+def _check_board_publish_destinations(
+    check: Any, steps: Mapping[str, Any],
+    expected_destinations: Sequence[str]) -> None:
+  """Verifies board publish `gsutil cp` steps target `expected_destinations`."""
+  destinations = sorted(
+      step.cmd[-1]
+      for step_name, step in steps.items()
+      if step_name.startswith('publish artifacts by board.gsutil cp'))
+  check(destinations == sorted(expected_destinations))
+
+
+def _check_build_use_flags(check: Any, steps: Mapping[str, Any],
+                           expected_flags: str) -> None:
+  """Verifies `build firmware` receives `expected_flags` in `USE`."""
+  use_value = steps['build firmware.call build API script'].env.get('USE', '')
+  check(expected_flags in use_value)
+
+
+def _check_artifacts_files(
+    check: Any, steps: Mapping[str, Any],
+    expected_files_by_artifact: Mapping[str, Sequence[str]]) -> None:
+  """Verifies `artifacts.files_by_artifact` matches expected paths."""
+  build_properties = post_process.GetBuildProperties(steps)
+  if check('artifacts' in build_properties):
+    actual_files_by_artifact = (
+        build_properties['artifacts']['files_by_artifact'])
+    check(actual_files_by_artifact == expected_files_by_artifact)
 
 
 def GenTests(api):
@@ -3282,4 +3328,253 @@ def GenTests(api):
       input_properties={
           'firmware_location': common_pb2.PLATFORM_ZEPHYR,
       },
+  )
+
+  def _ap_shard_child(build_id: int, board: str, model: str) -> build_pb2.Build:
+    """Builds a synthetic completed AP worker-shard Buildbucket message.
+
+    Args:
+      build_id: Synthetic Buildbucket ID for the worker shard.
+      board: Baseboard directory name for board-level archives.
+      model: Model name for per-model firmware tarball and config files.
+
+    Returns:
+      Completed `Build` proto with AP `artifacts` output properties populated.
+    """
+    message = api.buildbucket.ci_build_message(build_id=build_id,
+                                               status='SUCCESS')
+    message.output.properties.update({
+        'artifacts': {
+            'gs_bucket': 'firmware-image-archive',
+            'gs_path': f'firmware-ap-postsubmit/R99-1234.56.0-{build_id}',
+            'files_by_artifact': {
+                'FIRMWARE_TARBALL': [
+                    f'{model}.1234.56.0.tar.bz2',
+                    f'{board}/firmware_from_source.tar.bz2',
+                    f'{board}/ebuild_logs.tar.xz',
+                ],
+                'FIRMWARE_TARBALL_INFO': [
+                    'firmware_metadata.jsonpb',
+                    f'configs/{model}/coreboot.config',
+                    f'configs/{model}/depthcharge.config',
+                    f'configs/{model}/libpayload.config',
+                ],
+            },
+        },
+    })
+    return message
+
+  ap_shard_one = _ap_shard_child(401, 'atria', 'penghu')
+  ap_shard_two = _ap_shard_child(402, 'skywalker', 'grogu')
+  ap_shard_metadata = FirmwareArtifactInfo(objects=[
+      FirmwareArtifactInfo.ObjectInfo(
+          file_name=name,
+          tarball_info=FirmwareArtifactInfo.TarballInfo(type='MAIN',
+                                                        board=[board]),
+      ) for name, board in (
+          ('penghu.1234.56.0.tar.bz2', 'atria'),
+          ('atria/firmware_from_source.tar.bz2', 'atria'),
+          ('atria/ebuild_logs.tar.xz', 'atria'),
+          ('grogu.1234.56.0.tar.bz2', 'skywalker'),
+          ('skywalker/firmware_from_source.tar.bz2', 'skywalker'),
+          ('skywalker/ebuild_logs.tar.xz', 'skywalker'),
+      )
+  ])
+  ap_postsubmit_builder_configs = BuilderConfigs()
+  ap_postsubmit_builder_configs.CopyFrom(AP_BUILDER_CONFIGS)
+  ap_postsubmit_config = ap_postsubmit_builder_configs.builder_configs[0]
+  ap_postsubmit_config.artifacts.artifacts_gs_bucket = 'firmware-image-archive'
+  ap_al_branch_builder_configs = BuilderConfigs()
+  ap_al_branch_builder_configs.CopyFrom(ap_postsubmit_builder_configs)
+  ap_al_branch_config = ap_al_branch_builder_configs.builder_configs[0]
+  ap_al_branch_config.id.name = 'firmware-ap-R160-16905.2.B-branch'
+  ap_al_branch_config.artifacts.attestation_eligible = True
+  ap_postsubmit_properties = {
+      'set_suite_scheduling': True,
+      'avb_enabled': False
+  }
+  expected_ap_files_by_artifact = {
+      'FIRMWARE_TARBALL': [
+          'penghu.1234.56.0.tar.bz2',
+          'atria/firmware_from_source.tar.bz2',
+          'atria/ebuild_logs.tar.xz',
+          'grogu.1234.56.0.tar.bz2',
+          'skywalker/firmware_from_source.tar.bz2',
+          'skywalker/ebuild_logs.tar.xz',
+      ],
+      'FIRMWARE_TARBALL_INFO': [
+          'firmware_metadata.jsonpb',
+          'configs/penghu/coreboot.config',
+          'configs/penghu/depthcharge.config',
+          'configs/penghu/libpayload.config',
+          'configs/grogu/coreboot.config',
+          'configs/grogu/depthcharge.config',
+          'configs/grogu/libpayload.config',
+      ],
+  }
+  expected_ap_destinations = (
+      'gs://firmware-image-archive/atria/firmware-ap-postsubmit/1234.56.0/',
+      'gs://firmware-image-archive/atria/firmware-ap-postsubmit/'
+      '1234.56.0/atria/',
+      'gs://firmware-image-archive/skywalker/firmware-ap-postsubmit/1234.56.0/',
+      'gs://firmware-image-archive/skywalker/firmware-ap-postsubmit/'
+      '1234.56.0/skywalker/',
+  )
+
+  yield _shard_test(
+      'ap-postsubmit-shard-worker',
+      api.cros_infra_config.override_builder_configs_test_data(
+          ap_postsubmit_builder_configs,
+          step_name='checking attestation eligibility'),
+      api.cros_build_api.set_api_return(
+          'upload artifacts.call artifacts service', 'ArtifactsService/Get',
+          '{}'),
+      api.cros_build_api.set_api_return(
+          'upload artifacts', 'FirmwareService/BundleFirmwareArtifacts',
+          AP_ARTIFACTS),
+      api.post_check(_check_build_use_flags, 'shard_index_1 shard_count_2'),
+      api.post_check(post_process.MustRun, 'test firmware'),
+      api.post_check(
+          post_process.LogContains,
+          'upload artifacts.call '
+          'chromite.api.FirmwareService/BundleFirmwareArtifacts',
+          'request',
+          ['"flag": "shard_index_1"', '"flag": "shard_count_2"'],
+      ),
+      api.post_check(post_process.DoesNotRun, 'reading metadata'),
+      api.post_check(post_process.DoesNotRun, 'publish artifacts by board'),
+      api.post_check(post_process.DoesNotRun, 'sending pub/sub notifications'),
+      api.post_check(post_process.DoesNotRun, 'publish target configs'),
+      api.post_check(post_process.DoesNotRun, 'publish firmware pointers'),
+      api.post_check(post_process.PropertyEquals, 'suite_scheduling', 'False'),
+      builder='firmware-ap-postsubmit',
+      shard_index=1,
+      loc=common_pb2.PLATFORM_AP,
+      extra=ap_postsubmit_properties,
+  )
+
+  yield _shard_test(
+      'ap-postsubmit-shard-coordinator',
+      api.time.seed(1000),
+      api.time.step(0),
+      api.context.luci_context(
+          deadline=sections_pb2.Deadline(soft_deadline=1000 + 3600 * 5)),
+      api.cros_infra_config.override_builder_configs_test_data(
+          ap_postsubmit_builder_configs,
+          step_name='configure builder.cros_infra_config'),
+      api.buildbucket.simulated_collect_output([ap_shard_one, ap_shard_two],
+                                               step_name=collect_step),
+      api.step_data('reading metadata.read fw metadata',
+                    api.file.read_proto(ap_shard_metadata)),
+      api.post_check(_check_shard_collect_timeout, 3600 * 5 - 30 * 60),
+      api.post_check(post_process.MustRun,
+                     'download shard artifacts.gsutil download shard 401'),
+      api.post_check(post_process.MustRun,
+                     'download shard artifacts.gsutil download shard 402'),
+      api.post_check(post_process.MustRun,
+                     'upload artifacts.merge firmware shard bundles'),
+      api.post_check(post_process.MustRun,
+                     'upload artifacts.set artifact_link property'),
+      api.post_check(_check_artifacts_files, expected_ap_files_by_artifact),
+      api.post_check(_check_board_publish_destinations,
+                     expected_ap_destinations),
+      api.post_check(
+          post_process.LogContains,
+          'publish target configs',
+          'input',
+          [
+              '"platform": "skywalker"', '"platform": "atria"',
+              '"target": "grogu"', '"target": "penghu"'
+          ],
+      ),
+      api.post_check(
+          post_process.LogContains,
+          'publish firmware pointers',
+          'input',
+          [
+              '"object_path": "atria/firmware-ap-postsubmit/LATEST"',
+              '"object_path": "skywalker/firmware-ap-postsubmit/LATEST"'
+          ],
+      ),
+      api.post_check(
+          post_process.LogDoesNotContain,
+          'publish firmware pointers',
+          'input',
+          [
+              'AP-BUILDER', 'ANDROID-BUILDER', 'firmware_from_source',
+              'ebuild_logs'
+          ],
+      ),
+      api.post_check(post_process.DoesNotRun, 'build firmware'),
+      api.post_check(post_process.DoesNotRun, 'test firmware'),
+      api.post_check(post_process.DoesNotRun, 'sending pub/sub notifications'),
+      api.post_check(post_process.PropertyEquals, 'suite_scheduling', 'True'),
+      builder='firmware-ap-postsubmit',
+      loc=common_pb2.PLATFORM_AP,
+      extra=ap_postsubmit_properties,
+  )
+
+  yield _shard_test(
+      'ap-al-branch-shard-coordinator',
+      api.cros_infra_config.override_builder_configs_test_data(
+          ap_al_branch_builder_configs,
+          step_name='configure builder.cros_infra_config'),
+      api.buildbucket.simulated_collect_output([ap_shard_one, ap_shard_two],
+                                               step_name=collect_step),
+      api.step_data('reading metadata.read fw metadata',
+                    api.file.read_proto(ap_shard_metadata)),
+      api.post_check(post_process.MustRun, 'snoop: report_stage'),
+      api.post_check(post_process.MustRun,
+                     'upload artifacts.generate provenance'),
+      api.post_check(post_process.MustRun, 'publish artifacts by board'),
+      api.post_check(post_process.DoesNotRun, 'sending pub/sub notifications'),
+      api.post_check(
+          post_process.LogContains,
+          'publish firmware pointers',
+          'input',
+          [
+              '"object_path": "atria/firmware-ap-R160-16905.2.B/LATEST"',
+              '"object_path": "atria/ANDROID-BUILDER-penghu"',
+              '"object_path": "skywalker/firmware-ap-R160-16905.2.B/LATEST"',
+              '"object_path": "skywalker/ANDROID-BUILDER-grogu"'
+          ],
+      ),
+      api.post_check(
+          post_process.LogDoesNotContain,
+          'publish firmware pointers',
+          'input',
+          ['AP-BUILDER', 'EC-BUILDER', 'firmware_from_source', 'ebuild_logs'],
+      ),
+      api.post_check(post_process.PropertyEquals, 'suite_scheduling', 'True'),
+      builder='firmware-ap-R160-16905.2.B-branch',
+      git_repo=int_repo,
+      loc=common_pb2.PLATFORM_AP,
+      extra={
+          'set_suite_scheduling': True,
+          'avb_enabled': True,
+          'gitiles_commit': {
+              'host': 'chrome-internal.googlesource.com',
+              'project': 'chromeos/manifest-internal',
+              'ref': 'refs/heads/firmware-R160-16905.2.B',
+          },
+          '$chromeos/firmware_pointers': {
+              'publish_builder_pointers': True
+          },
+      },
+  )
+
+  yield _shard_test(
+      'ap-cq-shard-coordinator-skips-merge',
+      api.time.seed(1000),
+      api.time.step(0),
+      api.context.luci_context(
+          deadline=sections_pb2.Deadline(soft_deadline=1000 + 3600 * 5)),
+      api.buildbucket.simulated_collect_output([ap_shard_one, ap_shard_two],
+                                               step_name=collect_step),
+      api.post_check(_check_shard_collect_timeout, 3600 * 5 - 5 * 60),
+      api.post_check(post_process.DoesNotRun, 'setup workspace'),
+      api.post_check(post_process.DoesNotRun, 'download shard artifacts'),
+      api.post_check(post_process.DoesNotRun, 'publish artifacts by board'),
+      builder='fw-ec-cq',
+      loc=common_pb2.PLATFORM_AP,
   )
