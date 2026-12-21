@@ -15,6 +15,7 @@ a branch, and that branch should be as short-lived as possible.
 
 import collections
 import contextlib
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -99,8 +100,206 @@ _BUNDLE_MERGE_LOCATIONS = frozenset({
     common_pb2.PLATFORM_AP,
 })
 
+# Checkout-relative paths for AP Depthcharge UI RO-interop reporting.
+_AP_UI_RESULTS_RELATIVE_PATH = (
+    'src/platform/rules_cros_firmware/ap/ui_rointerop_results.json')
+_AP_UI_RESULTDB_UPLOADER = (
+    'src/platform/rules_cros_firmware/ap/ui_rointerop_to_resultdb.py')
 
-def UploadTestResults(api, location, builder_name):
+# Cap warning lines and per-line length stored in the worker output property so
+# Buildbucket stays far below its 1 MiB property limit on multi-board shards.
+_MAX_UI_WARNING_LINES_PER_SHARD = 200
+_MAX_UI_WARNING_LINE_CHARS = 300
+
+
+@dataclasses.dataclass(frozen=True)
+class _UiRointeropSummary:
+  """Aggregated Depthcharge UI RO-interop counts and sample warning lines.
+
+  Attributes:
+    passed: Number of passing checks.
+    failed: Total number of failing checks.
+    skipped: Number of skipped checks.
+    self_failed: Number of failing candidate/self checks.
+    shipped_ro_failed: Number of failing shipped-RO checks.
+    warnings: Single-line failure descriptions for Milo logs.
+    omitted_warnings: Additional failure lines omitted by the per-shard cap.
+  """
+
+  passed: int = 0
+  failed: int = 0
+  skipped: int = 0
+  self_failed: int = 0
+  shipped_ro_failed: int = 0
+  warnings: Tuple[str, ...] = ()
+  omitted_warnings: int = 0
+
+  def to_property_dict(self) -> Dict[str, Any]:
+    """Serializes this summary for Buildbucket output properties."""
+    return {
+        'passed': self.passed,
+        'failed': self.failed,
+        'skipped': self.skipped,
+        'self_failed': self.self_failed,
+        'shipped_ro_failed': self.shipped_ro_failed,
+        'warnings': list(self.warnings),
+        'omitted_warnings': self.omitted_warnings,
+    }
+
+
+def _safe_int(value: Any) -> int:
+  """Converts numeric JSON values to ``int``, returning ``0`` otherwise."""
+  if isinstance(value, bool) or not isinstance(value, (int, float)):
+    return 0
+  return int(value)
+
+
+def _summarize_ui_rointerop_report(report: Any) -> _UiRointeropSummary:
+  """Extracts aggregate counts and concise warning lines from a UI report.
+
+  Args:
+    report: Parsed JSON object produced by ``ui_rointerop.py``.
+
+  Returns:
+    Compact ``_UiRointeropSummary`` suitable for output properties and logs.
+  """
+  if not isinstance(report, Mapping):
+    return _UiRointeropSummary()
+  raw_counts = report.get('counts')
+  count_by_metric: Mapping[str, Any] = (
+      raw_counts if isinstance(raw_counts, Mapping) else {})
+  raw_results = report.get('results')
+  entries: Sequence[Any] = raw_results if isinstance(raw_results, list) else ()
+  warning_lines: List[str] = []
+  for entry in entries:
+    if not isinstance(entry, Mapping) or entry.get('status') != 'FAIL':
+      continue
+    label = (
+        f"{entry.get('target', 'unknown')}/{entry.get('model', 'unknown')} "
+        f"{entry.get('check_name', 'unknown')}")
+    detail = ' '.join(str(entry.get('summary') or 'failed').split())
+    raw_error_lines = entry.get('error_lines')
+    if isinstance(raw_error_lines, list) and raw_error_lines:
+      first_error = ' '.join(str(raw_error_lines[0]).split())
+      if first_error and first_error != detail:
+        detail = f'{detail} | {first_error}'
+    line = f'{label}: {detail}'
+    warning_lines.append(line[:_MAX_UI_WARNING_LINE_CHARS])
+  omitted_warnings = max(0,
+                         len(warning_lines) - _MAX_UI_WARNING_LINES_PER_SHARD)
+  return _UiRointeropSummary(
+      passed=_safe_int(count_by_metric.get('passed', 0)),
+      failed=_safe_int(count_by_metric.get('failed', 0)),
+      skipped=_safe_int(count_by_metric.get('skipped', 0)),
+      self_failed=_safe_int(count_by_metric.get('self_failed', 0)),
+      shipped_ro_failed=_safe_int(count_by_metric.get('shipped_ro_failed', 0)),
+      warnings=tuple(warning_lines[:_MAX_UI_WARNING_LINES_PER_SHARD]),
+      omitted_warnings=omitted_warnings,
+  )
+
+
+def _format_ui_warning_log(summary: _UiRointeropSummary) -> str:
+  """Formats warning lines and truncation notice for a Milo step log.
+
+  Args:
+    summary: Aggregated or per-shard UI RO-interop summary.
+
+  Returns:
+    Newline-joined warning log string.
+  """
+  lines = list(summary.warnings)
+  if summary.omitted_warnings > 0:
+    lines.append(
+        f'... (+{summary.omitted_warnings} more; see Test Results tab)')
+  return '\n'.join(lines)
+
+
+def _format_ui_rointerop_warning_line(
+    summary: _UiRointeropSummary,
+    resultdb_uploaded: bool = True,
+) -> str:
+  """Formats a one-line Buildbucket summary banner for UI mismatches.
+
+  Args:
+    summary: Aggregated or per-shard UI RO-interop summary.
+    resultdb_uploaded: False when ResultDB upload failed on this build.
+
+  Returns:
+    Markdown-friendly warning line for Buildbucket ``summary_markdown``.
+  """
+  pointer = ('See Test Results tab or UI RO-interop warnings log.'
+             if resultdb_uploaded else
+             'ResultDB upload failed; see Upload AP Firmware UI test results '
+             'warnings log.')
+  return (
+      f'WARNING: UI RO-interop had {summary.failed} mismatches '
+      f'({summary.self_failed} self, {summary.shipped_ro_failed} shipped-ro; '
+      f'{summary.passed} passed, {summary.skipped} skipped). {pointer}')
+
+
+def _aggregate_ui_rointerop_summaries(
+    completed_build_by_id: Mapping[int, build_pb2.Build],
+) -> Optional[_UiRointeropSummary]:
+  """Aggregates per-shard UI RO-interop summaries across worker builds.
+
+  Args:
+    completed_build_by_id: Completed shard builds keyed by Buildbucket ID.
+
+  Returns:
+    Combined ``_UiRointeropSummary`` across shards that reported UI results, or
+    ``None`` if no shard published ``ui_rointerop_summary``.
+  """
+  count_by_metric: Dict[str, int] = {
+      'passed': 0,
+      'failed': 0,
+      'skipped': 0,
+      'self_failed': 0,
+      'shipped_ro_failed': 0,
+      'omitted_warnings': 0,
+  }
+  warnings: List[str] = []
+  found_any = False
+  for build_message in sorted(completed_build_by_id.values(),
+                              key=lambda build: build.id):
+    output_properties = MessageToDict(build_message.output.properties)
+    raw_summary = output_properties.get('ui_rointerop_summary')
+    if not isinstance(raw_summary, dict):
+      continue
+    found_any = True
+    for metric_name in count_by_metric:
+      count_by_metric[metric_name] += _safe_int(raw_summary.get(metric_name, 0))
+    raw_warnings = raw_summary.get('warnings')
+    if isinstance(raw_warnings, list):
+      warnings.extend(str(item) for item in raw_warnings)
+  if not found_any:
+    return None
+  return _UiRointeropSummary(
+      passed=count_by_metric['passed'],
+      failed=count_by_metric['failed'],
+      skipped=count_by_metric['skipped'],
+      self_failed=count_by_metric['self_failed'],
+      shipped_ro_failed=count_by_metric['shipped_ro_failed'],
+      warnings=tuple(warnings),
+      omitted_warnings=count_by_metric['omitted_warnings'],
+  )
+
+
+def UploadTestResults(
+    api: recipe_api.RecipeApi,
+    location: int,
+    builder_name: str,
+) -> str:
+  """Uploads firmware test results to ResultDB for supported build locations.
+
+  Args:
+    api: Recipe API object.
+    location: ``common_pb2.FwLocation`` enum value for this build.
+    builder_name: Buildbucket builder name attached as a ResultDB variant.
+
+  Returns:
+    Non-empty warning banner for ``summary_markdown`` when AP UI RO-interop
+    checks recorded mismatches; otherwise ``''``.
+  """
   if location == common_pb2.PLATFORM_ZEPHYR:
     cros_src_path = api.cros_source.workspace_path
     with api.step.nest('Upload EC Firmware test results') as pres:
@@ -140,6 +339,63 @@ def UploadTestResults(api, location, builder_name):
         except StepFailure:
           pres.status = api.step.FAILURE
           pres.step_text = 'Failed to upload test results'
+
+  elif location == common_pb2.PLATFORM_AP:
+    cros_src_path = api.cros_source.workspace_path
+    with api.step.nest('Upload AP Firmware UI test results') as presentation:
+      for test_results in api.file.glob_paths('ui rointerop results',
+                                              cros_src_path,
+                                              _AP_UI_RESULTS_RELATIVE_PATH):
+        try:
+          report = api.file.read_json(
+              'read ui rointerop results',
+              test_results,
+              test_data={
+                  'counts': {},
+                  'results': []
+              },
+          )
+        except StepFailure:
+          presentation.status = api.step.FAILURE
+          presentation.step_text = 'Failed to read UI test results'
+          return ''
+        summary = _summarize_ui_rointerop_report(report)
+        api.easy.set_properties_step(
+            'output ui rointerop summary',
+            ui_rointerop_summary=summary.to_property_dict())
+        upload_failed = False
+        try:
+          resultdb_command = [
+              'vpython3',
+              cros_src_path / _AP_UI_RESULTDB_UPLOADER,
+              '--results',
+              str(test_results),
+              '--upload',
+          ]
+          base_variant = {'builder_name': builder_name}
+          api.step(
+              'run',
+              api.resultdb.wrap(resultdb_command, base_variant=base_variant))
+        except StepFailure:
+          upload_failed = True
+          presentation.status = api.step.FAILURE
+          presentation.step_text = 'Failed to upload test results'
+
+        if summary.failed > 0:
+          presentation.logs['warnings'] = _format_ui_warning_log(summary)
+          if not upload_failed:
+            presentation.status = api.step.WARNING
+            presentation.step_text = (
+                f'UI RO-interop warnings: {summary.failed} failed '
+                f'({summary.self_failed} self, '
+                f'{summary.shipped_ro_failed} shipped-ro), '
+                f'{summary.passed} passed, {summary.skipped} skipped')
+          return _format_ui_rointerop_warning_line(
+              summary, resultdb_uploaded=not upload_failed)
+        if not upload_failed:
+          presentation.step_text = (f'UI RO-interop: {summary.passed} passed, '
+                                    f'{summary.skipped} skipped')
+  return ''
 
 
 def CreateContainers(api, config):
@@ -396,6 +652,7 @@ def RunSteps(api, properties):
                   properties.toolchain == 'host/gnu')
     is_worker_shard = shard_count > 1 and bool(shard_index)
     is_merge_coordinator = False
+    ui_warning_line = ''
     config = None
     shard_entries: List[Dict[str, Any]] = []
     shard_binary_sizes: Dict[str, Any] = {}
@@ -606,6 +863,20 @@ def RunSteps(api, properties):
             )
 
         try:
+          ui_summary = _aggregate_ui_rointerop_summaries(completed_builds)
+          if ui_summary and ui_summary.failed > 0:
+            warning_step = api.step('UI RO-interop warnings', cmd=None)
+            warning_step.presentation.status = api.step.WARNING
+            warning_step.presentation.step_text = (
+                f'{ui_summary.failed} failed '
+                f'({ui_summary.self_failed} self, '
+                f'{ui_summary.shipped_ro_failed} shipped-ro), '
+                f'{ui_summary.passed} passed, '
+                f'{ui_summary.skipped} skipped')
+            warning_step.presentation.logs['warnings'] = _format_ui_warning_log(
+                ui_summary)
+            ui_warning_line = _format_ui_rointerop_warning_line(ui_summary)
+
           if failed_ids:
             pres.step_text = f'{len(failed_ids)} shards failed.'
             pres.status = api.step.FAILURE
@@ -624,6 +895,9 @@ def RunSteps(api, properties):
           summary_lines = [f'All {shard_count} shards succeeded.']
           if coverage_line:
             summary_lines.append(coverage_line)
+          if ui_warning_line:
+            summary_lines.append(ui_warning_line)
+            pres.status = api.step.WARNING
           summary_markdown = '\n\n'.join(summary_lines)
           pres.step_text = summary_lines[-1]
         finally:
@@ -1018,13 +1292,19 @@ def RunSteps(api, properties):
                 )
 
       if not is_merge_coordinator:
-        UploadTestResults(api, location, build.builder.builder)
+        ui_warning_line = UploadTestResults(api, location,
+                                            build.builder.builder)
 
       CreateContainers(api, config)
 
       api.easy.set_properties_step(
           suite_scheduling=str(properties.set_suite_scheduling and
                                not is_staging and not is_worker_shard))
+      if ui_warning_line:
+        return result_pb2.RawResult(
+            status=bb_common_pb2.SUCCESS,
+            summary_markdown=ui_warning_line,
+        )
 
 
 def _read_chromiumos_sdk_pin(api, properties):
@@ -3577,4 +3857,318 @@ def GenTests(api):
       api.post_check(post_process.DoesNotRun, 'publish artifacts by board'),
       builder='fw-ec-cq',
       loc=common_pb2.PLATFORM_AP,
+  )
+
+  yield test(
+      'upload-ap-ui-test-results-warnings',
+      api.step_data(
+          'Upload AP Firmware UI test results.ui rointerop results',
+          api.file.glob_paths([_AP_UI_RESULTS_RELATIVE_PATH]),
+      ),
+      api.step_data(
+          'Upload AP Firmware UI test results.read ui rointerop results',
+          api.file.read_json({
+              'warn_only':
+                  True,
+              'counts': {
+                  'passed': 1,
+                  'failed': 2,
+                  'skipped': 0,
+                  'self_failed': 1,
+                  'shipped_ro_failed': 1,
+              },
+              'results': [
+                  {
+                      'target': 'fatcat',
+                      'model': 'lapis',
+                      'check_name': 'self',
+                      'status': 'PASS',
+                      'summary': 'PASS',
+                      'error_lines': [],
+                  },
+                  {
+                      'target':
+                          'fatcat',
+                      'model':
+                          'lapis',
+                      'check_name':
+                          'shipped-ro:lapis.16650.89.0.tar.bz2',
+                      'status':
+                          'FAIL',
+                      'summary':
+                          'FAIL: 339/353 case(s) failed',
+                      'error_lines': [
+                          "File '/tmp/bmpblk/ic_construction.bmp' not found",
+                      ],
+                  },
+                  {
+                      'target': 'atria',
+                      'model': 'atria',
+                      'check_name': 'build-validator',
+                      'status': 'FAIL',
+                      'summary': 'Failed to build validator',
+                      'error_lines': ['Failed to build validator'],
+                  },
+              ],
+          }),
+      ),
+      api.post_check(
+          post_process.StepWarning,
+          'Upload AP Firmware UI test results',
+      ),
+      api.post_check(
+          post_process.StepTextContains,
+          'Upload AP Firmware UI test results',
+          ['UI RO-interop warnings: 2 failed (1 self, 1 shipped-ro)'],
+      ),
+      api.post_check(
+          post_process.LogContains,
+          'Upload AP Firmware UI test results',
+          'warnings',
+          [
+              'fatcat/lapis shipped-ro:lapis.16650.89.0.tar.bz2',
+              'ic_construction.bmp',
+              'atria/atria build-validator: Failed to build validator',
+          ],
+      ),
+      api.post_check(
+          post_process.LogDoesNotContain,
+          'Upload AP Firmware UI test results',
+          'warnings',
+          ['Failed to build validator | Failed to build validator'],
+      ),
+      api.post_check(
+          post_process.StepCommandContains,
+          'Upload AP Firmware UI test results.run',
+          ['--upload'],
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          r'WARNING: UI RO-interop had 2 mismatches '
+          r'\(1 self, 1 shipped-ro; 1 passed, 0 skipped\)\. '
+          r'See Test Results tab',
+      ),
+      api.post_process(post_process.DropExpectation),
+      input_properties={'firmware_location': common_pb2.PLATFORM_AP},
+  )
+
+  yield test(
+      'upload-ap-ui-test-results-pass',
+      api.step_data(
+          'Upload AP Firmware UI test results.ui rointerop results',
+          api.file.glob_paths([_AP_UI_RESULTS_RELATIVE_PATH]),
+      ),
+      api.step_data(
+          'Upload AP Firmware UI test results.read ui rointerop results',
+          api.file.read_json({
+              'warn_only': True,
+              'counts': {
+                  'passed': 2,
+                  'failed': 0,
+                  'skipped': 1,
+                  'self_failed': 0,
+                  'shipped_ro_failed': 0,
+              },
+              'results': [],
+          }),
+      ),
+      api.post_check(
+          post_process.StepSuccess,
+          'Upload AP Firmware UI test results',
+      ),
+      api.post_check(
+          post_process.StepTextContains,
+          'Upload AP Firmware UI test results',
+          ['UI RO-interop: 2 passed, 1 skipped'],
+      ),
+      api.post_process(post_process.DropExpectation),
+      input_properties={'firmware_location': common_pb2.PLATFORM_AP},
+  )
+
+  yield test(
+      'upload-ap-ui-test-results-fail',
+      api.step_data(
+          'Upload AP Firmware UI test results.ui rointerop results',
+          api.file.glob_paths([_AP_UI_RESULTS_RELATIVE_PATH]),
+      ),
+      api.step_data(
+          'Upload AP Firmware UI test results.read ui rointerop results',
+          api.file.read_json({
+              'warn_only':
+                  True,
+              'counts': {
+                  'passed': 0,
+                  'failed': 1,
+                  'skipped': 0,
+                  'self_failed': 0,
+                  'shipped_ro_failed': 1,
+              },
+              'results': [{
+                  'target': 'fatcat',
+                  'model': 'lapis',
+                  'check_name': 'shipped-ro:lapis.16650.89.0.tar.bz2',
+                  'status': 'FAIL',
+                  'summary': 'FAIL',
+                  'error_lines': [],
+              }],
+          }),
+      ),
+      api.step_data('Upload AP Firmware UI test results.run', retcode=1),
+      api.post_check(
+          post_process.StepFailure,
+          'Upload AP Firmware UI test results',
+      ),
+      api.post_check(
+          post_process.StepTextContains,
+          'Upload AP Firmware UI test results',
+          ['Failed to upload test results'],
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          r'ResultDB upload failed; see Upload AP Firmware UI test results '
+          r'warnings log\.',
+      ),
+      api.post_process(post_process.DropExpectation),
+      input_properties={'firmware_location': common_pb2.PLATFORM_AP},
+  )
+
+  yield test(
+      'upload-ap-ui-test-results-read-error',
+      api.step_data(
+          'Upload AP Firmware UI test results.ui rointerop results',
+          api.file.glob_paths([_AP_UI_RESULTS_RELATIVE_PATH]),
+      ),
+      api.step_data(
+          'Upload AP Firmware UI test results.read ui rointerop results',
+          retcode=1,
+      ),
+      api.post_check(
+          post_process.StepFailure,
+          'Upload AP Firmware UI test results',
+      ),
+      api.post_check(
+          post_process.StepTextContains,
+          'Upload AP Firmware UI test results',
+          ['Failed to read UI test results'],
+      ),
+      api.post_check(
+          post_process.DoesNotRun,
+          'Upload AP Firmware UI test results.run',
+      ),
+      api.post_process(post_process.DropExpectation),
+      input_properties={'firmware_location': common_pb2.PLATFORM_AP},
+  )
+
+  yield test(
+      'upload-ap-ui-test-results-malformed-json',
+      api.step_data(
+          'Upload AP Firmware UI test results.ui rointerop results',
+          api.file.glob_paths([_AP_UI_RESULTS_RELATIVE_PATH]),
+      ),
+      api.step_data(
+          'Upload AP Firmware UI test results.read ui rointerop results',
+          api.file.read_json(['not-a-dict']),
+      ),
+      api.post_check(
+          post_process.StepSuccess,
+          'Upload AP Firmware UI test results',
+      ),
+      api.post_check(
+          post_process.StepTextContains,
+          'Upload AP Firmware UI test results',
+          ['UI RO-interop: 0 passed, 0 skipped'],
+      ),
+      api.post_process(post_process.DropExpectation),
+      input_properties={'firmware_location': common_pb2.PLATFORM_AP},
+  )
+
+  ui_shard_1 = api.buildbucket.ci_build_message(build_id=301, status='SUCCESS')
+  ui_shard_1.output.properties.update({
+      'ui_rointerop_summary': {
+          'passed': 2,
+          'failed': 1,
+          'skipped': 0,
+          'self_failed': True,
+          'shipped_ro_failed': 0,
+          'warnings': ['fatcat/lapis self: FAIL'],
+          'omitted_warnings': 0,
+      },
+  })
+  ui_shard_2 = api.buildbucket.ci_build_message(build_id=302, status='SUCCESS')
+  ui_shard_2.output.properties.update({
+      'ui_rointerop_summary': {
+          'passed': 2,
+          'failed': 2,
+          'skipped': 1,
+          'self_failed': 0,
+          'shipped_ro_failed': 2,
+          'warnings': ['atria/atria shipped-ro:atria.16868.0.0.tar.bz2: FAIL'],
+          'omitted_warnings': 3,
+      },
+  })
+
+  yield test(
+      'dynamic-shard-fanout-ap-ui-warnings',
+      api.buildbucket.simulated_collect_output(
+          [ui_shard_1, ui_shard_2],
+          step_name='schedule and wait for shards.collect shard builds',
+      ),
+      api.post_check(
+          post_process.StepWarning,
+          'schedule and wait for shards.UI RO-interop warnings',
+      ),
+      api.post_check(
+          post_process.StepWarning,
+          'schedule and wait for shards',
+      ),
+      api.post_check(
+          post_process.LogContains,
+          'schedule and wait for shards.UI RO-interop warnings',
+          'warnings',
+          [
+              'fatcat/lapis self: FAIL',
+              'atria/atria shipped-ro:atria.16868.0.0.tar.bz2: FAIL',
+              '(+3 more; see Test Results tab)',
+          ],
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          r'WARNING: UI RO-interop had 3 mismatches '
+          r'\(0 self, 2 shipped-ro; 4 passed, 1 skipped\)',
+      ),
+      api.post_process(post_process.DropExpectation),
+      cq=True,
+      dry_run=True,
+      builder='fw-ec-cq',
+      input_properties={
+          'firmware_location': common_pb2.PLATFORM_AP,
+          'shard_count': 2,
+          'shard_index': 0,
+      },
+  )
+
+  yield test(
+      'dynamic-shard-fanout-ap-ui-warnings-with-shard-failure',
+      api.buildbucket.simulated_collect_output(
+          [ui_shard_2, b_fail],
+          step_name='schedule and wait for shards.collect shard builds',
+      ),
+      api.post_check(
+          post_process.StepWarning,
+          'schedule and wait for shards.UI RO-interop warnings',
+      ),
+      api.post_check(
+          post_process.StepFailure,
+          'schedule and wait for shards',
+      ),
+      api.post_process(post_process.DropExpectation),
+      cq=True,
+      dry_run=True,
+      builder='fw-ec-cq',
+      input_properties={
+          'firmware_location': common_pb2.PLATFORM_AP,
+          'shard_count': 2,
+          'shard_index': 0,
+      },
+      status='FAILURE',
   )
