@@ -32,7 +32,15 @@ class TastResultsApi(recipe_api.RecipeApi):
   def __init__(self, props, *args, **kwargs):
     """Initialize TastResultsApi."""
     super().__init__(*args, **kwargs)
-    self._archive_gs_bucket = props.archive_gs_bucket or 'chromeos-vmtest-archive'
+    self._configured_archive_gs_bucket = props.archive_gs_bucket
+
+  @property
+  def _archive_gs_bucket(self):
+    if self._configured_archive_gs_bucket:
+      return self._configured_archive_gs_bucket
+    if self.m.cros_infra_config.is_staging:
+      return 'staging-chromeos-image-archive'
+    return 'chromeos-vmtest-archive'
 
   def _get_upload_uri(self, tag):
     """Get the upload URI to Google Storage,

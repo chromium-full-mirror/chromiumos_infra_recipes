@@ -1237,9 +1237,10 @@ class BuildMenuApi(recipe_api.RecipeApi):
       gs_path = self.m.path.join(
           self._cft_container_cache_path(parent_build_id, public, is_cq),
           str(build_id) + '.json')
-      self.m.gsutil.upload(file_path, 'chromeos-image-archive', gs_path)
-      presentation.logs[
-          'gs upload path'] = 'gs://chromeos-image-archive/' + gs_path
+      gs_bucket = ('staging-chromeos-image-archive'
+                   if self.is_staging else 'chromeos-image-archive')
+      self.m.gsutil.upload(file_path, gs_bucket, gs_path)
+      presentation.logs['gs upload path'] = f'gs://{gs_bucket}/{gs_path}'
 
   def _generate_build_test_service_container_request(
       self, version, build_id,
@@ -1316,8 +1317,10 @@ class BuildMenuApi(recipe_api.RecipeApi):
               'parent_buildbucket_id') or 'led-launch-' + self.m.uuid.random()
           public = builder_config.general.manifest == BuilderConfig.General.PUBLIC
           is_cq = builder_config.id.type == BuilderConfig.Id.CQ
+          gs_bucket = ('staging-chromeos-image-archive'
+                       if self.is_staging else 'chromeos-image-archive')
           cached_container_gs_path = (
-              'gs://chromeos-image-archive/' +
+              f'gs://{gs_bucket}/' +
               self._cft_container_cache_path(parent_build_id, public, is_cq))
           # if test train then reduce it to 5 seconds to explore all code path for 100% code coverage
           timeout = 1 * 25 * 60 if self.m.cros_tags.get_single_value(

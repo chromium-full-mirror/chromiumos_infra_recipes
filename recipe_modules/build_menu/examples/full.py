@@ -180,6 +180,37 @@ def GenTests(api):
   )
 
   yield api.build_menu.test(
+      'staging-cq-build-with-no-gcs-cache',
+      api.properties(**api.test_util.build_menu_properties(
+          build_target_name='amd64-generic',
+          container_version_format=(
+              '{staging?}{build-target}-cq.{cros-version}-{bbid}'),
+      )),
+      api.cros_version.workspace_version('R126-15870.0.0'),
+      step_data_no_cached_container_gcs(api),
+      api.post_check(
+          post_process.StepCommandContains,
+          'create test service containers.cached container info from gcs.attempt-1.gsutil list',
+          [
+              'gs://staging-chromeos-image-archive/cft-container-json/cq/public/led-launch-00000000-0000-0000-0000-000000001337'
+          ],
+      ),
+      api.post_check(
+          post_process.StepCommandContains,
+          'create test service containers.update test service container build progress as: started.gsutil upload',
+          [
+              'gs://staging-chromeos-image-archive/cft-container-json/cq/public/led-launch-00000000-0000-0000-0000-000000001337/8945511751514863184.json'
+          ],
+      ),
+      api.post_process(post_process.DropExpectation),
+      cq=True,
+      bucket='staging',
+      builder='staging-amd64-generic-cq',
+      build_target='amd64-generic',
+      experiments=['chromeos.build_cq.cft_cache_build'],
+  )
+
+  yield api.build_menu.test(
       'cq-build-with-complete-gcs-cache',
       api.properties(
           **api.test_util.build_menu_properties(
