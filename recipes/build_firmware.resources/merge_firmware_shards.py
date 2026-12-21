@@ -9,12 +9,13 @@
 
 """Merges sharded firmware artifact bundles into a single release bundle.
 
-Combines worker-shard output directories produced by sharded Zephyr firmware
-builds into a unified bundle directory on coordinator shard 0. Per-board
+Combines worker-shard output directories produced by sharded firmware builds
+into a unified bundle directory on coordinator shard 0. Multi-shard per-board
 `firmware_from_source.tar.bz2` archives are streamed and merged without member
 collisions, Pigweed `tokens.bin` databases are merged in canonical token order,
 `firmware_metadata.jsonpb` manifests are deduplicated with unioned board lists,
-and unique per-target tarballs and config files are hardlinked or copied.
+and unique per-board or per-target tarballs and config files are hardlinked or
+copied.
 
 The input JSON has these keys:
   output_dir: Path to the destination directory for merged artifacts.
@@ -416,6 +417,10 @@ def merge_shard_bundles(
 ) -> None:
   """Merges all shard directories described by `shards` into `output_dir`.
 
+  Single-source `firmware_from_source.tar.bz2` archives are hardlinked or
+  copied verbatim without member validation; multi-source board archives are
+  streamed and validated through `merge_tar_bz2`.
+
   Args:
     output_dir: Destination directory for the merged firmware bundle.
     shards: Iterable of shard descriptor mappings, each containing `shard_dir`
@@ -427,8 +432,8 @@ def merge_shard_bundles(
     FileNotFoundError: If any declared shard artifact path does not exist on
       disk under its `shard_dir`.
     ValueError: If any artifact path is unsafe, if non-mergeable duplicate
-      artifacts differ in content across shards, or if merging a board archive,
-      token database, or metadata manifest fails validation.
+      artifacts differ in content across shards, or if merging a multi-source
+      board archive, token database, or metadata manifest fails validation.
   """
   output_dir.mkdir(parents=True, exist_ok=True)
   by_rel: dict[str, list[Path]] = {}
@@ -456,7 +461,8 @@ def merge_shard_bundles(
       merge_metadata_jsonpb(sources, dest)
     elif artifact_name == 'tokens.bin':
       merge_tokens_bin(sources, dest)
-    elif artifact_name == 'firmware_from_source.tar.bz2':
+    elif artifact_name == 'firmware_from_source.tar.bz2' and len(sources) > 1:
+      # Single-source board archives (multi-GiB on AP) hardlink verbatim.
       tar_tasks.append((sources, dest))
     elif any(not filecmp.cmp(sources[0], other_src, shallow=False)
              for other_src in sources[1:]):

@@ -20,12 +20,15 @@ import tarfile
 import tempfile
 from typing import Any
 import unittest
+from unittest import mock
 
 import merge_firmware_shards
 
 _ACTIVE = (0xFFFF, 0xFF, 0xFF)
 _META = 'firmware_metadata.jsonpb'
 _NISSA_TAR = 'nissa/firmware_from_source.tar.bz2'
+# Representative CrOS platform version used in synthetic AP tarball names.
+_AP_TEST_VERSION = '16927.0.0'
 
 
 def _write_tar(
@@ -123,6 +126,65 @@ def _make_shard(
       'build_id': shard_index,
       'shard_dir': str(shard_dir),
       'files_by_artifact': files_by_artifact,
+  }
+
+
+def _make_ap_shard(
+    shard_dir: Path,
+    build_id: int,
+    board: str,
+    model: str,
+) -> dict[str, Any]:
+  """Creates a synthetic AP worker-shard directory and descriptor.
+
+  Args:
+    shard_dir: Directory where synthetic shard files are written.
+    build_id: Synthetic Buildbucket ID for the shard descriptor.
+    board: Baseboard directory name for board-level archives.
+    model: Model name for per-model firmware tarball and config files.
+
+  Returns:
+    Shard descriptor mapping matching the `--input-json` schema.
+  """
+  board_tarball = f'{board}/firmware_from_source.tar.bz2'
+  ebuild_logs = f'{board}/ebuild_logs.tar.xz'
+  model_tarball = f'{model}.{_AP_TEST_VERSION}.tar.bz2'
+  config_path = f'configs/{model}/coreboot.config'
+  (shard_dir / 'configs' / model).mkdir(parents=True)
+  _write_tar(shard_dir / board_tarball,
+             {f'image-{model}.bin': model.encode('utf-8')})
+  (shard_dir / ebuild_logs).write_bytes(f'logs-{board}'.encode('utf-8'))
+  (shard_dir / model_tarball).write_bytes(f'image-{model}'.encode('utf-8'))
+  (shard_dir / config_path).write_text(f'CONFIG_{model.upper()}=y\n',
+                                       encoding='utf-8')
+
+  board_info = {'firmwareImageName': board, 'type': 'MAIN', 'board': [board]}
+  main_info = {'type': 'MAIN', 'board': [board]}
+  config_info = {'board': [board], 'target': model, 'kind': 'coreboot'}
+  metadata_objects = [{
+      'fileName': name,
+      field: info
+  } for name, field, info in (
+      (board_tarball, 'tarballInfo', board_info),
+      (ebuild_logs, 'tarballInfo', main_info),
+      (model_tarball, 'tarballInfo', main_info),
+      (config_path, 'configInfo', config_info),
+  )]
+  (shard_dir / _META).write_text(
+      json.dumps({
+          'bcsVersionInfo': {},
+          'objects': metadata_objects
+      }),
+      encoding='utf-8',
+  )
+
+  return {
+      'build_id': build_id,
+      'shard_dir': str(shard_dir),
+      'files_by_artifact': {
+          'FIRMWARE_TARBALL': [board_tarball, ebuild_logs, model_tarball],
+          'FIRMWARE_TARBALL_INFO': [_META, config_path],
+      },
   }
 
 
@@ -406,6 +468,94 @@ class MergeFirmwareShardsTest(unittest.TestCase):
         'missing.EC.tar.bz2')
     with self.assertRaisesRegex(FileNotFoundError, 'Missing shard artifact'):
       merge_firmware_shards.merge_shard_bundles(self.root / 'out2', [shard_one])
+
+  @mock.patch.object(merge_firmware_shards, 'merge_tar_bz2', autospec=True)
+  def test_given_ap_shards_when_merged_then_skips_single_board_tar_merge(
+      self,
+      mock_merge_tar_bz2: mock.MagicMock,
+  ) -> None:
+    shard_one = _make_ap_shard(self.root / 'ap_shard_1', 401, 'atria', 'penghu')
+    shard_two = _make_ap_shard(self.root / 'ap_shard_2', 402, 'skywalker',
+                               'grogu')
+    output_dir = self.root / 'ap_merged'
+
+    merge_firmware_shards.merge_shard_bundles(output_dir,
+                                              [shard_one, shard_two])
+
+    mock_merge_tar_bz2.assert_not_called()
+    for shard, board, model in (
+        (shard_one, 'atria', 'penghu'),
+        (shard_two, 'skywalker', 'grogu'),
+    ):
+      source_tarball = (
+          Path(shard['shard_dir']) / f'{board}/firmware_from_source.tar.bz2')
+      output_tarball = output_dir / f'{board}/firmware_from_source.tar.bz2'
+      self.assertTrue(source_tarball.samefile(output_tarball))
+      self.assertEqual(
+          _read_tar(output_tarball),
+          {f'image-{model}.bin': model.encode('utf-8')},
+      )
+    self.assertEqual(
+        (output_dir / 'skywalker/ebuild_logs.tar.xz').read_bytes(),
+        b'logs-skywalker',
+    )
+    self.assertEqual(
+        (output_dir / f'grogu.{_AP_TEST_VERSION}.tar.bz2').read_bytes(),
+        b'image-grogu',
+    )
+    self.assertEqual(
+        (output_dir /
+         'configs/penghu/coreboot.config').read_text(encoding='utf-8'),
+        'CONFIG_PENGHU=y\n',
+    )
+    merged_metadata = json.loads(
+        (output_dir / _META).read_text(encoding='utf-8'))
+    self.assertEqual(
+        [entry['fileName'] for entry in merged_metadata['objects']],
+        [
+            'atria/ebuild_logs.tar.xz',
+            'configs/grogu/coreboot.config',
+            'configs/penghu/coreboot.config',
+            f'grogu.{_AP_TEST_VERSION}.tar.bz2',
+            f'penghu.{_AP_TEST_VERSION}.tar.bz2',
+            'skywalker/ebuild_logs.tar.xz',
+            'atria/firmware_from_source.tar.bz2',
+            'skywalker/firmware_from_source.tar.bz2',
+        ],
+    )
+
+  @mock.patch.object(
+      merge_firmware_shards,
+      'merge_tar_bz2',
+      autospec=True,
+      side_effect=merge_firmware_shards.merge_tar_bz2,
+  )
+  def test_given_mixed_board_tarballs_when_merged_then_merges_only_shared(
+      self,
+      mock_merge_tar_bz2: mock.MagicMock,
+  ) -> None:
+    shard_one = _make_shard(self.root / 'mixed_1', 0, 'glass', ['nissa'])
+    shard_two = _make_shard(self.root / 'mixed_2', 1, 'anrag', ['nissa'])
+    unique_tarball = 'atria/firmware_from_source.tar.bz2'
+    unique_source = Path(shard_one['shard_dir']) / unique_tarball
+    _write_tar(unique_source, {'image-atria.bin': b'atria'})
+    shard_one['files_by_artifact']['FIRMWARE_TARBALL'].append(unique_tarball)
+    output_dir = self.root / 'mixed_merged'
+
+    merge_firmware_shards.merge_shard_bundles(output_dir,
+                                              [shard_one, shard_two])
+
+    mock_merge_tar_bz2.assert_called_once()
+    self.assertEqual(mock_merge_tar_bz2.call_args.args[1],
+                     output_dir / _NISSA_TAR)
+    self.assertTrue(unique_source.samefile(output_dir / unique_tarball))
+    self.assertEqual(
+        _read_tar(output_dir / _NISSA_TAR),
+        {
+            'glass/ec.bin': b'glass',
+            'anrag/ec.bin': b'anrag'
+        },
+    )
 
 
 if __name__ == '__main__':
