@@ -59,7 +59,8 @@ def RunSteps(api: recipe_api.RecipeApi, properties) -> None:
 
   if properties.upload_host_prebuilts:
     api.cros_prebuilts.upload_host_prebuilts(target, chroot, builder_config,
-                                             properties.gs_bucket)
+                                             properties.gs_bucket,
+                                             properties.profile)
 
 
 def GenTests(api: recipe_test_api.RecipeTestApi):
@@ -227,10 +228,50 @@ def GenTests(api: recipe_test_api.RecipeTestApi):
       api.post_process(post_process.DropExpectation),
   )
 
+  host_prebuilts_uri = (
+      'gs://test_bucket/host/amd64/amd64-generic/'
+      'postsubmit-R99-1234.56.0-101-led_fake-task-id/packages')
+  for test_name, cros_prebuilts_props, expect_commit in (
+      ('upload-host-prebuilts', {
+          'commit_overlay_binhost': True
+      }, True),
+      ('upload-host-prebuilts-no-commit', {
+          'commit_overlay_binhost': False
+      }, False),
+      ('upload-host-prebuilts-omitted-default', None, False),
+  ):
+    props = {'upload_host_prebuilts': True, 'gs_bucket': 'test_bucket'}
+    if cros_prebuilts_props is not None:
+      props['$chromeos/cros_prebuilts'] = cros_prebuilts_props
+    binhost_check = (
+        post_process.MustRun if expect_commit else post_process.DoesNotRun)
+    yield api.test(
+        test_name,
+        api.properties(**props),
+        api.post_check(post_process.MustRun,
+                       'upload host prebuilts.gsutil upload'),
+        api.post_check(binhost_check,
+                       'upload host prebuilts.update binhost conf file'),
+        api.post_check(post_process.PropertyEquals, 'host_prebuilts_uri',
+                       host_prebuilts_uri),
+        api.post_process(post_process.DropExpectation),
+    )
+
   yield api.test(
-      'upload-host-prebuilts',
-      api.properties(upload_host_prebuilts=True, gs_bucket='test_bucket'),
-      api.post_check(post_process.MustRun, 'upload host prebuilts'),
+      'upload-host-prebuilts-with-profile',
+      api.properties(
+          upload_host_prebuilts=True,
+          gs_bucket='test_bucket',
+          profile=Profile(name='some_profile'),
+          **{'$chromeos/cros_prebuilts': {
+              'commit_overlay_binhost': True
+          }},
+      ),
+      api.post_check(post_process.MustRun,
+                     'upload host prebuilts.gsutil upload'),
+      api.post_check(post_process.DoesNotRun,
+                     'upload host prebuilts.update binhost conf file'),
+      api.post_check(post_process.PropertiesDoNotContain, 'host_prebuilts_uri'),
       api.post_process(post_process.DropExpectation),
   )
 

@@ -640,16 +640,17 @@ class CrosPrebuiltsApi(recipe_api.RecipeApi):
       self.m.gsutil.upload(host_prebuilts_dir, gs_bucket, upload_dest,
                            args=acls + ['-r'], multithreaded=True)
 
-      # Update binhosts used by commiting BINHOST.conf changes. Only update
-      # for the default profile.
-      commit_overlay_binhost = self._profile_or_default(
+      # Only default-profile builds publish host_prebuilts_uri and can commit
+      # BINHOST.conf updates (gated on commit_overlay_binhost).
+      is_default_profile = self._profile_or_default(
           profile) == self._profile_or_default(None)
-      if commit_overlay_binhost:
+      if is_default_profile:
         upload_uri = f'gs://{gs_bucket}/{upload_dest}'
-        binhost_key = self._binhost_key(kind)
-        with self.m.step.nest('update binhost conf file'):
-          self.set_binhosts([(target, upload_uri)], private=False,
-                            key=binhost_key)
+        if self._commit_overlay_binhost:
+          binhost_key = self._binhost_key(kind)
+          with self.m.step.nest('update binhost conf file'):
+            self.set_binhosts([(target, upload_uri)], private=False,
+                              key=binhost_key)
 
         step = self.m.step('set properties', cmd=None)
         step.presentation.properties['host_prebuilts_uri'] = upload_uri

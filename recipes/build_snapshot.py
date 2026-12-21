@@ -23,6 +23,7 @@ DEPS = [
     'recipe_engine/file',
     'recipe_engine/properties',
     'recipe_engine/step',
+    'binhost_lookup_service',
     'bot_scaling',
     'build_reporting',
     'build_menu',
@@ -332,37 +333,38 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
       api.post_check(post_process.DoesNotRun, 'upload artifacts'),
       build_target='grunt', builder='grunt-snapshot')
 
-  # Build that does commits overlay binhost.
-  yield api.build_menu.test(
-      'commit-binhosts',
-      api.properties(
-          **{
-              '$chromeos/cros_relevance': {
-                  'force_postsubmit_relevance': True
-              },
-              '$chromeos/cros_prebuilts': {
-                  'commit_overlay_binhost': True
-              }
-          }),
-      api.post_check(post_process.MustRun,
-                     'upload prebuilts.update binhost conf file'),
-  )
-
-  # Build that does not commit overlay binhost.
-  yield api.build_menu.test(
-      'no-commit-binhosts',
-      api.properties(
-          **{
-              '$chromeos/cros_relevance': {
-                  'force_postsubmit_relevance': True
-              },
-              '$chromeos/cros_prebuilts': {
-                  'commit_overlay_binhost': False
-              }
-          }),
-      api.post_check(post_process.DoesNotRun,
-                     'upload prebuilts.update binhost conf file'),
-  )
+  # Builds that toggle overlay binhost commits (default target: amd64-generic).
+  host_prebuilts_uri = (
+      'gs://chromeos-prebuilt/host/amd64/amd64-generic/'
+      'postsubmit-R99-1234.56.0-101-8945511751514863184/packages')
+  for commit_overlay_binhost in (True, False):
+    name = 'commit-binhosts' if commit_overlay_binhost else 'no-commit-binhosts'
+    binhost_check = (
+        post_process.MustRun
+        if commit_overlay_binhost else post_process.DoesNotRun)
+    yield api.build_menu.test(
+        name,
+        api.properties(
+            **{
+                '$chromeos/cros_relevance': {
+                    'force_postsubmit_relevance': True
+                },
+                '$chromeos/cros_prebuilts': {
+                    'commit_overlay_binhost': commit_overlay_binhost
+                },
+                **api.binhost_lookup_service.input_properties,
+            }),
+        api.post_check(binhost_check,
+                       'upload prebuilts.update binhost conf file'),
+        api.post_check(post_process.StepSuccess,
+                       'upload prebuilts.publish binhost metadata'),
+        api.post_check(post_process.MustRun,
+                       'upload host prebuilts.gsutil upload'),
+        api.post_check(binhost_check,
+                       'upload host prebuilts.update binhost conf file'),
+        api.post_check(post_process.PropertyEquals, 'host_prebuilts_uri',
+                       host_prebuilts_uri),
+    )
 
   # Build that uses Bazel for all its build steps.
   yield api.build_menu.test(
