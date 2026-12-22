@@ -5,7 +5,7 @@
 """Pack and sign standalone firmware shellball."""
 
 import re
-from typing import List, Tuple
+from typing import List, Optional, Sequence, Set, Tuple
 
 from google.protobuf.json_format import MessageToDict
 from google.protobuf.json_format import MessageToJson
@@ -75,6 +75,115 @@ CL_REVIEWERS = [
 ]
 
 ARSP_HOST = 'arsp'
+
+# Substring emitted by `pack_firmware.py` when AP RO/RW UI assets diverge.
+_UI_ASSET_WARNING_MARKER = 'AP RO/RW UI asset mismatch'
+
+# Top-level directory in `chromeos/firmware-config` written by
+# `uprev_firmware_config.py` for signed outputs rather than pack inputs.
+_SIGNED_CONFIG_DIR = 'signed'
+
+# Packable configs in `chromeos/firmware-config` live at `<target>/<model>.txtpb`
+# (depth 2), distinguishing them from root scripts and `signed/<board>/...`.
+_PACK_CONFIG_PATH_DEPTH = 2
+
+
+def _extract_modified_pack_targets(
+    changed_files: Sequence[str],
+) -> Tuple[str, ...]:
+  """Returns sorted unique firmware pack target directories from changed files.
+
+  Args:
+    changed_files: Repo-relative paths changed by cherry-picked CLs in
+      `chromeos/firmware-config`.
+
+  Returns:
+    Sorted tuple of top-level target directory names containing modified
+    `.txtpb` configs, excluding `signed/`.
+  """
+  modified_targets: Set[str] = set()
+  for relative_path in changed_files:
+    parts = relative_path.strip().split('/')
+    if (len(parts) == _PACK_CONFIG_PATH_DEPTH and
+        parts[0] != _SIGNED_CONFIG_DIR and parts[1].endswith('.txtpb')):
+      modified_targets.add(parts[0])
+  return tuple(sorted(modified_targets))
+
+
+def _extract_ui_asset_warnings(stderr_text: str) -> List[str]:
+  """Returns `pack_firmware.py` UI asset mismatch warning lines from stderr.
+
+  Args:
+    stderr_text: Captured stderr text from a `pack_firmware.py` step.
+
+  Returns:
+    List of stripped warning lines matching `_UI_ASSET_WARNING_MARKER`.
+  """
+  return [
+      line.strip()
+      for line in stderr_text.splitlines()
+      if _UI_ASSET_WARNING_MARKER in line
+  ]
+
+
+def _run_pack_firmware(
+    api: RecipeApi,
+    step_name: str,
+    firmware_path: Path,
+    config_dir: Path,
+    output_shellball: Path,
+    output_manifest_dir: Path,
+    output_image_dir: Optional[Path] = None,
+    verify_bucket: str = '',
+    include_verify_bucket: bool = False,
+) -> List[str]:
+  """Runs `pack_firmware.py` and surfaces AP RO/RW UI asset warnings.
+
+  Args:
+    api: Recipe API object.
+    step_name: Milo step name for the `pack_firmware.py` invocation.
+    firmware_path: Path to `src/platform/firmware`.
+    config_dir: Path to target directory inside `chromeos/firmware-config`.
+    output_shellball: Destination path for the generated shellball.
+    output_manifest_dir: Destination directory for EC component manifests.
+    output_image_dir: Optional `--image_output` directory to avoid default
+      `./images` collisions across extra target runs.
+    verify_bucket: Bucket name for `--verify_bucket`.
+    include_verify_bucket: Whether to pass `--verify_bucket`.
+
+  Returns:
+    List of AP RO/RW UI asset mismatch warning lines emitted on stderr.
+  """
+  pack_firmware_command = [
+      'vpython3',
+      firmware_path / 'pack_firmware.py',
+      '--imagedir',
+      'tmp/distfiles',
+      '--config',
+      config_dir,
+      '--output',
+      output_shellball,
+      '--ec_component_manifest_output',
+      output_manifest_dir,
+      '--textproto',
+      '--download',
+  ]
+  if output_image_dir is not None:
+    pack_firmware_command.extend(['--image_output', output_image_dir])
+  if include_verify_bucket:
+    pack_firmware_command.extend(['--verify_bucket', verify_bucket])
+
+  step_result = api.step(
+      step_name,
+      pack_firmware_command,
+      stderr=api.raw_io.output_text(add_output_log=True, name='stderr'),
+  )
+  warnings = _extract_ui_asset_warnings(step_result.stderr or '')
+  if warnings:
+    step_result.presentation.status = api.step.WARNING
+    step_result.presentation.step_text = (
+        f'AP RO/RW UI asset warnings ({len(warnings)})')
+  return warnings
 
 
 def craft_commit_message(
@@ -333,6 +442,7 @@ def RunSteps(api: RecipeApi,
             target_path=fw_config_path)
 
       # In staging, allow cherry picking firmware-config CLs for testing.
+      modified_targets: Tuple[str, ...] = ()
       if api.cros_infra_config.is_staging:
         with api.step.nest('apply gerrit changes') as pres, api.context(
             cwd=fw_config_path):
@@ -341,14 +451,33 @@ def RunSteps(api: RecipeApi,
               if x.project == 'chromeos/firmware-config'
           ]
           if relevant_changes:
+            base_commit = api.git.head_commit()
             patch_sets = api.gerrit.fetch_patch_sets(relevant_changes)
             for patch_set in patch_sets:
               commit_id = api.git.fetch_ref(patch_set.git_fetch_url,
                                             patch_set.git_fetch_ref)
               api.git.cherry_pick(commit_id)
+            diff_step = api.step(
+                'list modified firmware configs',
+                [
+                    'git',
+                    '-c',
+                    'core.quotepath=false',
+                    'diff',
+                    '--name-only',
+                    '--diff-filter=ACMR',
+                    base_commit,
+                    'HEAD',
+                ],
+                stdout=api.raw_io.output_text(),
+                infra_step=True,
+            )
+            modified_targets = _extract_modified_pack_targets(
+                (diff_step.stdout or '').splitlines())
           else:
             pres.step_text = 'No chromeos/firmware-config changes to apply.'
 
+      ui_asset_warnings: List[str] = []
       with api.step.nest('pack firmware') as pres:
         # Ensure cipd packages are present.
         fw_path = api.src_state.workspace_path / 'src/platform/firmware'
@@ -372,23 +501,38 @@ def RunSteps(api: RecipeApi,
           output_artifact_shellball = output_artifact_dir / output_shellball_name
           output_artifact_eccm_dir = output_artifact_dir / 'ec_component_manifest'
 
-          pack_fw_cmd = [
-              'vpython3',
-              fw_path / 'pack_firmware.py',
-              '--imagedir',
-              'tmp/distfiles',
-              '--config',
-              fw_config_path / api.build_menu.build_target.name,
-              '--output',
-              output_artifact_shellball,
-              '--ec_component_manifest_output',
-              output_artifact_eccm_dir,
-              '--textproto',
-              '--download',
-          ]
-          if keyset_is_mp:
-            pack_fw_cmd.extend(["--verify_bucket", properties.verify_bucket])
-          api.step('call pack_firmware', pack_fw_cmd)
+          ui_asset_warnings.extend(
+              _run_pack_firmware(
+                  api,
+                  'call pack_firmware',
+                  fw_path,
+                  fw_config_path / api.build_menu.build_target.name,
+                  output_artifact_shellball,
+                  output_artifact_eccm_dir,
+                  verify_bucket=properties.verify_bucket,
+                  include_verify_bucket=keyset_is_mp,
+              ))
+
+          for extra_target in modified_targets:
+            if extra_target == api.build_menu.build_target.name:
+              continue
+            extra_output_dir = api.path.mkdtemp(f'pack-{extra_target}')
+            ui_asset_warnings.extend(
+                _run_pack_firmware(
+                    api,
+                    f'call pack_firmware ({extra_target})',
+                    fw_path,
+                    fw_config_path / extra_target,
+                    extra_output_dir / output_shellball_name,
+                    extra_output_dir / 'ec_component_manifest',
+                    output_image_dir=extra_output_dir / 'images',
+                ))
+
+        if ui_asset_warnings:
+          pres.status = api.step.WARNING
+          pres.step_text = (
+              f'AP RO/RW UI asset warnings ({len(ui_asset_warnings)})')
+          pres.logs['ui_asset_warnings'] = '\n'.join(ui_asset_warnings)
 
       # Zip EC component manifests.
       with api.step.nest('zip EC component manifests'):
@@ -439,8 +583,15 @@ def RunSteps(api: RecipeApi,
         pres.links['GCS Upload'] = gcs_url
         pres.step_text = f'Artifacts uploaded to {gcs_path}'
 
-      summary_msg = f'{desktop_msg}\n\n' if desktop_msg else ''
-      summary_msg += f'Artifacts uploaded to [{gcs_path}]({gcs_url})'
+      summary_parts: List[str] = []
+      if ui_asset_warnings:
+        summary_parts.append(
+            f'WARNING: {len(ui_asset_warnings)} AP RO/RW UI asset mismatch(es) '
+            'detected. See pack firmware -> ui_asset_warnings log.')
+      if desktop_msg:
+        summary_parts.append(desktop_msg)
+      summary_parts.append(f'Artifacts uploaded to [{gcs_path}]({gcs_url})')
+      summary_msg = '\n\n'.join(summary_parts)
 
       api.bcid_reporter.report_stage('upload-complete')
       return result_pb2.RawResult(
@@ -1016,4 +1167,70 @@ def GenTests(api: RecipeTestApi):
       build_target='kukui',
       bucket='staging',
       builder='firmware-packager-android-kukui-main',
+  )
+
+  yield api.build_menu.test(
+      'cq-modified-targets-and-ui-warnings',
+      api.properties(
+          **{
+              '$chromeos/cros_release': {
+                  'channels': [common_pb2.CHANNEL_AGNOSTIC],
+              },
+              '$chromeos/signing':
+                  MessageToDict(
+                      SigningProperties(local_signing=True,
+                                        gs_upload_bucket='signed-firmware',
+                                        use_dev_keys=True)),
+          }),
+      api.gerrit.set_gerrit_fetch_changes_response('apply gerrit changes',
+                                                   test_gerrit_changes,
+                                                   fetch_changes_response),
+      api.step_data(
+          'apply gerrit changes.list modified firmware configs',
+          stdout=api.raw_io.output_text('kukui/kukui.txtpb\n'
+                                        'lapis/lapis.txtpb\n'
+                                        'signed/lapis/lapis.txtpb\n'
+                                        'PRESUBMIT.py\n'),
+      ),
+      api.step_data(
+          'pack firmware.call pack_firmware (lapis)',
+          stderr=api.raw_io.output_text(
+              '09:00:00: WARNING: AP RO/RW UI asset mismatch for lapis '
+              '(RO=Google_Lapis.16650.89.0, RW=Google_Lapis.16922.0.0): '
+              'missing vbgfx.bin bitmaps (1): ic_construction.bmp\n'),
+      ),
+      api.step_data(
+          'get latest prebuilt version for kukui.gsutil reading '
+          'LATEST-SHELLBALL version', retcode=1),
+      api.post_check(post_process.MustRun, 'pack firmware.call pack_firmware'),
+      api.post_check(post_process.MustRun,
+                     'pack firmware.call pack_firmware (lapis)'),
+      api.post_check(post_process.DoesNotRun,
+                     'pack firmware.call pack_firmware (kukui)'),
+      api.post_check(post_process.DoesNotRun,
+                     'pack firmware.call pack_firmware (signed)'),
+      api.post_check(
+          post_process.StepCommandContains,
+          'pack firmware.call pack_firmware (lapis)',
+          ['--image_output'],
+      ),
+      api.post_check(post_process.StepWarning,
+                     'pack firmware.call pack_firmware (lapis)'),
+      api.post_check(post_process.StepWarning, 'pack firmware'),
+      api.post_check(
+          post_process.LogContains,
+          'pack firmware',
+          'ui_asset_warnings',
+          ['AP RO/RW UI asset mismatch for lapis', 'ic_construction.bmp'],
+      ),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          r'WARNING: 1 AP RO/RW UI asset mismatch\(es\) detected\.',
+      ),
+      api.post_process(post_process.DropExpectation),
+      build_target='kukui',
+      bucket='staging',
+      builder='firmware-packager-android-kukui-main',
+      cq=True,
+      gerrit_changes=test_gerrit_changes,
   )
