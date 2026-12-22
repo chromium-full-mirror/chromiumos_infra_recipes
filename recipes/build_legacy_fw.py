@@ -823,8 +823,7 @@ class FirmwareBuilder():
               )
               self._uploaded_per_device_fw_paths[dest_path] = board
 
-      if (not self.m.cv.active and not self.m.src_state.gerrit_changes and
-          tar_list):
+      if not self.m.src_state.gerrit_changes and tar_list:
         tarball_names = [self.m.path.basename(source) for source in tar_list]
         targets_by_kind = (
             self.m.firmware_pointers.extract_targets_from_tarballs(
@@ -952,11 +951,12 @@ class FirmwareBuilder():
                 step_failures.append(e)
                 continue
               all_uploaded.append(bt_uploaded)
-              self._push_image(bt, artifact_dir)
-              try:
-                self._push_to_firmware_bucket(bt)
-              except Exception as e:  # pylint: disable=broad-exception-caught
-                step_failures.append(e)
+              if not self.m.cv.active:
+                self._push_image(bt, artifact_dir)
+                try:
+                  self._push_to_firmware_bucket(bt)
+                except Exception as e:  # pylint: disable=broad-exception-caught
+                  step_failures.append(e)
 
       if not self.m.cv.active:
         self.m.firmware_config.publish_targets(self._target_configs, start_time,
@@ -1005,7 +1005,7 @@ def GenTests(api):
     target = kwargs.pop('target', 'target')
     custom_files = kwargs.pop('mock_ls_files', None)
     mock_ls_exists = kwargs.pop('mock_ls_exists', False)
-    mock_ls = kwargs.pop('mock_ls', True)
+    mock_ls = kwargs.pop('mock_ls', not cq)
     kwargs['input_properties'] = input_props
     build = api.test_util.test_child_build(target, **kwargs).build
 
@@ -1347,7 +1347,8 @@ def GenTests(api):
       api.post_check(post_process.DoesNotRun, 'snoop: report_stage'),
       api.post_check(post_process.DoesNotRun, 'publish target configs'),
       api.post_check(post_process.DoesNotRun,
-                     'push per device FW.publish firmware pointers'),
+                     'upload image to GS (formerly "push image")'),
+      api.post_check(post_process.DoesNotRun, 'push per device FW'),
       suite_scheduling(False), cq=True)
 
   yield test(
