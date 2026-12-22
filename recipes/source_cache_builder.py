@@ -43,6 +43,9 @@ PROPERTIES = SourceCacheBuilderProperties
 SpecialBuildConfig = namedtuple('SpecialBuildConfig',
                                 ['full_sync', 'regenerate_recovery_image'])
 
+# LUCI Scheduler invokes builds with this Buildbucket created_by identity.
+_SCHEDULER_CREATED_BY = 'project:chromeos'
+
 
 def _determine_special_build_config(api: RecipeApi,
                                     properties: SourceCacheBuilderProperties
@@ -73,6 +76,13 @@ def _determine_if_modulo(api: RecipeApi, modulo: int, config_name: str) -> bool:
   with api.step.nest(f'determine if {config_name}') as pres:
     if modulo == 0:
       pres.step_text = f'{config_name.replace(" " , "_")}_modulo not set, never doing {config_name}'
+      return False
+
+    created_by = api.buildbucket.build.created_by
+    if created_by != _SCHEDULER_CREATED_BY:
+      pres.step_text = (
+          f'build created by {created_by!r}, not {_SCHEDULER_CREATED_BY}, '
+          f'not doing {config_name}')
       return False
 
     cron_triggers = [
@@ -350,6 +360,11 @@ def GenTests(api: RecipeTestApi):
       ),
       api.properties(
           **{
+              '$recipe_engine/buildbucket': {
+                  'build': {
+                      'createdBy': _SCHEDULER_CREATED_BY
+                  },
+              },
               '$recipe_engine/scheduler': {
                   'hostname':
                       'luci-scheduler.appspot.com',
@@ -395,6 +410,11 @@ def GenTests(api: RecipeTestApi):
       ),
       api.properties(
           **{
+              '$recipe_engine/buildbucket': {
+                  'build': {
+                      'createdBy': _SCHEDULER_CREATED_BY
+                  },
+              },
               '$recipe_engine/scheduler': {
                   'hostname':
                       'luci-scheduler.appspot.com',
@@ -434,6 +454,14 @@ def GenTests(api: RecipeTestApi):
           retention_days=7,
           full_sync_modulo=1,  # Always full sync when mod == 1.
       ),
+      api.properties(
+          **{
+              '$recipe_engine/buildbucket': {
+                  'build': {
+                      'createdBy': _SCHEDULER_CREATED_BY
+                  },
+              },
+          }),
       api.post_check(post_process.DoesNotRunRE,
                      r'.+create disk with empty checkout$'))
 
@@ -492,6 +520,11 @@ def GenTests(api: RecipeTestApi):
       ),
       api.properties(
           **{
+              '$recipe_engine/buildbucket': {
+                  'build': {
+                      'createdBy': _SCHEDULER_CREATED_BY
+                  },
+              },
               '$recipe_engine/scheduler': {
                   'hostname':
                       'luci-scheduler.appspot.com',
@@ -537,6 +570,11 @@ def GenTests(api: RecipeTestApi):
       ),
       api.properties(
           **{
+              '$recipe_engine/buildbucket': {
+                  'build': {
+                      'createdBy': _SCHEDULER_CREATED_BY
+                  },
+              },
               '$recipe_engine/scheduler': {
                   'hostname':
                       'luci-scheduler.appspot.com',
@@ -583,6 +621,11 @@ def GenTests(api: RecipeTestApi):
       ),
       api.properties(
           **{
+              '$recipe_engine/buildbucket': {
+                  'build': {
+                      'createdBy': _SCHEDULER_CREATED_BY
+                  },
+              },
               '$recipe_engine/scheduler': {
                   'hostname':
                       'luci-scheduler.appspot.com',
@@ -646,6 +689,11 @@ def GenTests(api: RecipeTestApi):
       ),
       api.properties(
           **{
+              '$recipe_engine/buildbucket': {
+                  'build': {
+                      'createdBy': _SCHEDULER_CREATED_BY
+                  },
+              },
               '$recipe_engine/scheduler': {
                   'hostname':
                       'luci-scheduler.appspot.com',
@@ -706,6 +754,14 @@ def GenTests(api: RecipeTestApi):
           retention_days=7,
           regenerate_recovery_image_modulo=1,  # Always regenerate recovery image when mod == 1.
       ),
+      api.properties(
+          **{
+              '$recipe_engine/buildbucket': {
+                  'build': {
+                      'createdBy': _SCHEDULER_CREATED_BY
+                  },
+              },
+          }),
       api.post_check(post_process.DoesNotRun,
                      'source cache update.regenerate recovery image'))
 
@@ -747,3 +803,70 @@ def GenTests(api: RecipeTestApi):
           }),
       api.post_check(post_process.DoesNotRun,
                      'source cache update.regenerate recovery image'))
+
+  for test_name, created_by in (
+      ('modulo-untrusted-creator', 'user:user@example.com'),
+      ('modulo-empty-creator', ''),
+  ):
+    extra_args = []
+    if created_by:
+      extra_args.append(
+          api.buildbucket.generic_build(
+              project='chromeos',
+              bucket='infra-trusted',
+              builder='SourceCacheBuilder',
+              created_by=created_by,
+          ))
+    yield api.test(
+        test_name,
+        *extra_args,
+        api.properties(
+            cache_definition=[{
+                'cache_name': 'chromiumos',
+                'command': 'REPO',
+                'recovery_snapshot': 'chromeos_default_recovery_snapshot',
+                'branch': 'main',
+                'disk_type': 'pd-ssd',
+                'can_update_recovery_image': True,
+            }],
+            cache_bucket='chromeos-bot-cache',
+            retention_days=7,
+            full_sync_modulo=1,
+            regenerate_recovery_image_modulo=1,
+        ),
+        api.properties(
+            **{
+                '$recipe_engine/scheduler': {
+                    'hostname':
+                        'luci-scheduler.appspot.com',
+                    'invocation':
+                        '8967204358994338640',
+                    'job':
+                        'chromeos/SourceCacheBuilder',
+                    'triggers': [{
+                        'cron': {
+                            'generation': '15224'
+                        },
+                        'id': 'cron:v1:15224',
+                    }],
+                }
+            }),
+        api.post_check(
+            post_process.StepTextEquals,
+            'determine special build configs.determine if full sync',
+            (f'build created by {created_by!r}, not {_SCHEDULER_CREATED_BY}, '
+             'not doing full sync'),
+        ),
+        api.post_check(
+            post_process.StepTextEquals,
+            ('determine special build configs.'
+             'determine if regenerate recovery image'),
+            (f'build created by {created_by!r}, not {_SCHEDULER_CREATED_BY}, '
+             'not doing regenerate recovery image'),
+        ),
+        api.post_check(post_process.DoesNotRunRE,
+                       r'.+create disk with empty checkout$'),
+        api.post_check(post_process.DoesNotRun,
+                       'source cache update.regenerate recovery image'),
+        api.post_process(post_process.DropExpectation),
+    )
