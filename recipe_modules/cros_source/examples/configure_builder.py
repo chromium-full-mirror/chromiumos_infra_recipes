@@ -5,7 +5,6 @@
 # pylint: disable=missing-module-docstring
 # TODO(b/303696694): Add a simple docstring here.
 
-from PB.chromiumos.builder_config import BuilderConfigs
 from PB.go.chromium.org.luci.buildbucket.proto.common import GerritChange
 from PB.go.chromium.org.luci.buildbucket.proto.common import GitilesCommit
 from PB.recipe_modules.chromeos.cros_source.examples.configure_builder import ConfigureBuilderProperties
@@ -14,7 +13,6 @@ from recipe_engine import post_process
 DEPS = [
     'recipe_engine/assertions',
     'recipe_engine/properties',
-    'cros_infra_config',
     'cros_source',
     'gerrit',
     'src_state',
@@ -66,7 +64,6 @@ def GenTests(api):
   change1 = _change(555)
   change2 = _change(556)
   conf_change1 = _change(557, project='chromeos/infra/config', patchset=1)
-  conf_change2 = _change(558, project='chromeos/infra/config', patchset=1)
 
   yield api.cros_source.test(
       'basic', manifest_branch,
@@ -102,20 +99,16 @@ def GenTests(api):
       }), gerrit_changes=[change1, change2], revision=None)
 
   yield api.cros_source.test(
-      'conf-change', manifest_branch,
+      'conf-change-ignored', manifest_branch,
       props(ref='refs/heads/snapshot', cid='snapshot-HEAD-SHA'),
-      api.cros_infra_config.override_builder_configs_test_data(
-          BuilderConfigs(), ref='refs/changes/57/557/1', binaryproto=False,
-          step_name='configure builder.cros_infra_config'),
       api.post_check(
           post_process.MustRun,
           'configure builder.cros_infra_config.read builder configs.'
-          'fetch refs/changes/57/557/1:generated/builder_configs.cfg'),
+          'fetch HEAD:generated/builder_configs.binaryproto'),
+      api.post_check(lambda check, steps: check(not any(
+          'refs/changes/57/557/1' in name for name in steps))),
+      api.post_process(post_process.DropExpectation),
       gerrit_changes=[conf_change1], revision=None)
-
-  yield api.cros_source.test('two-conf-change', None,
-                             gerrit_changes=[conf_change1, conf_change2],
-                             revision=None, status='FAILURE')
 
   yield api.cros_source.test(
       'change-on-release-branch', manifest_branch,

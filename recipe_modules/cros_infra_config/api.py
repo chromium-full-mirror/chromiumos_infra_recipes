@@ -626,7 +626,6 @@ class CrosInfraConfigApi(recipe_api.RecipeApi):
       changes: Optional[List[GerritChange]] = None,
       name: str = 'configure builder',
       choose_branch: bool = True,
-      config_ref: Optional[str] = None,
       lookup_config_with_bucket: bool = False,
   ) -> Optional[BuilderConfig]:
     """Configure the builder.
@@ -643,7 +642,6 @@ class CrosInfraConfigApi(recipe_api.RecipeApi):
       name: Step name.  Default: "configure builder".
       choose_branch: If true, choose a branch for the gitiles commit if none is
         given.
-      config_ref: Override properties.config_ref (for config CLs).
       lookup_config_with_bucket: If true, include builder.bucket in key when
         looking up the BuilderConfig. If the bucket is not included in the key
         and there are builders with the same name (in different buckets), it is
@@ -661,11 +659,6 @@ class CrosInfraConfigApi(recipe_api.RecipeApi):
       if self.experiments:
         easy_props['experiments'] = self.experiments
       self.m.easy.set_properties_step(**easy_props)
-
-      # If a config_ref is given, we want to use it even if we are not on
-      # staging, so that we verify config changes when cq-depends pulls them
-      # into the CQ run.
-      self._config_ref = config_ref or self._config_ref
 
       if lookup_config_with_bucket:
         config = self.get_builder_config(
