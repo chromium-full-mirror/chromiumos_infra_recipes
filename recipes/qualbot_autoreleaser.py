@@ -44,6 +44,7 @@ FW_QUAL_REPO_URL = (
     "https://chrome-internal.googlesource.com/chromeos/infra/fw_qual_automation"
 )
 DEFAULT_CIPD_PACKAGE = "chromiumos/infra/cros_test_runner/fw_qual_automation"
+STAGING_GATE_BUCKET = "staging-mpa"
 STAGING_GATE_BUILDERS = (
     "staging-qualbot-pipeline",
     "staging-qualbot-pipeline-e2e",
@@ -161,7 +162,7 @@ def _promote_prod(
               predicate=bb_service.BuildPredicate(
                   builder=bb_builder_common.BuilderID(
                       project="chromeos",
-                      bucket="staging",
+                      bucket=STAGING_GATE_BUCKET,
                       builder=builder_name,
                   ),
                   create_time=bb_common.TimeRange(
@@ -691,6 +692,18 @@ def GenTests(api: RecipeTestApi):
       api.step_data(
           "promote prod cipd ref.query staging canary results",
           stdout=api.json.output(passing_canary_results),
+      ),
+      api.post_check(
+          post_process.LogContains,
+          "promote prod cipd ref.search staging-qualbot-pipeline builds",
+          "request",
+          ['"bucket": "staging-mpa"'],
+      ),
+      api.post_check(
+          post_process.LogContains,
+          "promote prod cipd ref.search staging-qualbot-pipeline-e2e builds",
+          "request",
+          ['"bucket": "staging-mpa"'],
       ),
       api.post_check(
           post_process.MustRun,
