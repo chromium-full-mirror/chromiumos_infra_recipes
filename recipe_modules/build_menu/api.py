@@ -6,7 +6,6 @@
 
 import collections
 import contextlib
-import json
 import re
 
 from typing import Iterable, Iterator, List, Optional, Tuple
@@ -1077,170 +1076,19 @@ class BuildMenuApi(recipe_api.RecipeApi):
     return 'gs://{gs_bucket}/{gs_path}'.format(gs_bucket=gs_bucket,
                                                gs_path=gs_path)
 
-  def _should_run_cft_cache_build(self) -> bool:
-    """
-    Determines whether the CFT cache build should be triggered.
-
-    Checks if the experiment is enabled and excludes public boards.
-    """
-    # TODO(b/341969820): This check is to avoid missing tests as changes to unify ebuilds landed in this version.
-    # Eventually we'll never see builds older than this and it could be then removed.
-    is_supported_version = (
-        self.m.cros_version.version.milestone > 126 or
-        (self.m.cros_version.version.milestone == 126 and
-         self.m.cros_version.version.is_after('15870.0.0')))
-
-    return is_supported_version
-
-  def _read_container_info_gcs_file(
-      self, gs_path) -> Optional[BuildTestServiceContainersResponse]:
-    """Read the file content, returns cached test service container based on file status
-
-    Reads the json node "status" inside the file and if found "complete", parses the JSON to
-    BuildTestServiceContainersResponse. If not found or status is not "completed", returns None.
-
-    Args:
-      gs_path (str): The GCS path to the file to be read.
-
-    Returns:
-      BuildTestServiceContainersResponse or None
-    """
-    with self.m.step.nest('reading cached container info from gs path: ' +
-                          gs_path) as presentation:
-      response = self.m.gsutil.cat(
-          gs_path, stdout=self.m.raw_io.output_text(name='cat results',
-                                                    add_output_log=True),
-          ok_ret=(0, 1), use_retry_wrapper=True)
-      presentation.logs['cached container gcs'] = response.stdout
-      if response.stdout:
-        try:
-          response_json = json.loads(response.stdout.strip())
-          status = response_json.get('status')
-          if status == 'completed':
-            builder_response = BuildTestServiceContainersResponse()
-            builder_response = json_format.Parse(response.stdout,
-                                                 builder_response,
-                                                 ignore_unknown_fields=True)
-            return builder_response
-          presentation.step_summary_text = "status: '{}'".format(status)
-        except json.JSONDecodeError as e:  # pragma: no cover
-          presentation.step_summary_text = "JSON decoding failed: '{}'".format(
-              str(e))
-        except Exception as e:  # pragma: no cover # pylint: disable=broad-except
-          presentation.step_summary_text = "Unexpected error: '{}'".format(
-              str(e))
-      return None
-
-  def _get_cached_container_metadata_gcs(
-      self, gs_path, timeout,
-      interval) -> (Optional[BuildTestServiceContainersResponse]):
-    """Reads all file at given gs path and returns cached test service container
-
-    This function reads the contents of all files from a specified GCS path. It lists all files
-    and calls read_container_info_gcs_file on each at requested time interval. Immediately returns
-    if valid service response is returned. If not found within the specified maximum execution time,
-    it returns None at the end of that time period.
-
-    Args:
-      gs_path (str): The GCS path to the file to be read.
-      timeout (int): The maximum execution time in seconds.
-      interval (int): Time interval before reading
-
-    Returns:
-      build_test_container_response (BuildTestServiceContainersResponse): BuildTestServiceContainersResponse or None
-    """
-    with self.m.step.nest('cached container info from gcs') as presentation:
-
-      start_time = self.m.time.time()
-      attempt_counter = 1
-      # Run the loop for {timeout} seconds at {interval} seconds
-      while self.m.time.time() - start_time < timeout:
-        with self.m.step.nest(
-            'attempt-{}'.format(attempt_counter)) as interval_presentation:
-          try:
-            response = self.m.gsutil.list(
-                gs_path, timeout=1 * 60,
-                stdout=self.m.raw_io.output_text(name='ls results',
-                                                 add_output_log=True),
-                ok_ret=(0, 1))
-          except recipe_api.StepFailure as e:
-            interval_presentation.step_summary_text = "Attempt failed due to unexpected error: '{}'".format(
-                e)
-            self.m.time.sleep(interval, with_step=True)
-            attempt_counter = attempt_counter + 1
-            continue
-          if response.stdout:
-            for uri in response.stdout.split():
-              container_info = self._read_container_info_gcs_file(uri)
-              if container_info:
-                interval_presentation.step_summary_text = 'cached container found in attempt-{}'.format(
-                    attempt_counter)
-                presentation.step_summary_text = "cached test container found at :'{}'".format(
-                    uri)
-                presentation.logs['related gcs files'] = response.stdout
-                return container_info
-          else:
-            interval_presentation.step_summary_text = 'no files present, builder should build fresh container and upload to gcs'
-            presentation.step_summary_text = 'no files present, builder should build fresh container and upload to gcs'
-            return None
-          self.m.time.sleep(interval)
-          interval_presentation.step_summary_text = 'no cached container found in attempt-{}'.format(
-              attempt_counter)
-          attempt_counter = attempt_counter + 1
-
-      presentation.step_summary_text = 'no cached container found at timeout, builder should build fresh container and upload to gcs'
-      return None
-
-  def _cft_container_cache_path(self, parent_build_id, public, is_cq):
-    """Returns the GCS directory path for cached CFT container metadata."""
-    parts = ['cft-container-json']
-    if is_cq:
-      parts.append('cq')
-    parts.append('public' if public else 'private')
-    parts.append(parent_build_id)
-    return self.m.path.join(*parts)
-
-  def _update_container_info_gcs(self, status, parent_build_id, public,
-                                 build_test_container_response=None,
-                                 is_cq=False):
-    """Updates gcs with test service container info and build status
-
-    If builder is creating fresh docker containers, then it should update gcs
-    once with "started" status before actual building and once build is completed
-    it should update gcs with metadata and status as "completed".
-
-    Args:
-      status (str): The status of building container step. "started" or "completed"
-      parent_build_id (str): Unique gspath prefix where file will be updated
-      public (bool): Build type manifest info, can be public or private
-      build_test_container_response (BuildTestServiceContainersResponse): BuildTestServiceContainersResponse or None
-      is_cq (bool): Whether this build is a CQ build
-
-    Returns:
-      None
-    """
-    with self.m.step.nest('update test service container build progress as: ' +
-                          status) as presentation:
-      if build_test_container_response:
-        container_build_update = json_format.MessageToDict(
-            build_test_container_response)
-        container_build_update['status'] = status
-      else:
-        container_build_update = {'status': status}
-
-      build_id = self.m.buildbucket.build.id or 'led'
-      with self.m.step.nest('writing update to local file'):
-        tmp_dir = self.m.path.mkdtemp(prefix='cft-builder-json')
-        file_path = tmp_dir.joinpath(str(build_id) + '.json')
-        self.m.file.write_json('Writing response', file_path,
-                               container_build_update)
-      gs_path = self.m.path.join(
-          self._cft_container_cache_path(parent_build_id, public, is_cq),
-          str(build_id) + '.json')
-      gs_bucket = ('staging-chromeos-image-archive'
-                   if self.is_staging else 'chromeos-image-archive')
-      self.m.gsutil.upload(file_path, gs_bucket, gs_path)
-      presentation.logs['gs upload path'] = f'gs://{gs_bucket}/{gs_path}'
+  def _build_test_service_containers(
+      self,
+      builder_config: BuilderConfig,
+      presentation,
+  ) -> BuildTestServiceContainersResponse:
+    """Invoke BuildTestServiceContainers to build fresh test containers."""
+    version = self.container_version
+    presentation.step_summary_text = "version: '{}'".format(version)
+    return self.m.cros_build_api.TestService.BuildTestServiceContainers(
+        self._generate_build_test_service_container_request(
+            version, self.m.buildbucket.build.id, builder_config),
+        timeout=1 * 60 * 60,
+    )
 
   def _generate_build_test_service_container_request(
       self, version, build_id,
@@ -1312,52 +1160,11 @@ class BuildMenuApi(recipe_api.RecipeApi):
             self.m.cros_build_api.TestService, 'BuildTestServiceContainers'):
           presentation.step_summary_text = 'No endpoint, skipping'
         else:
-          build_id = self.m.buildbucket.build.id
-          parent_build_id = self.m.cros_tags.get_single_value(
-              'parent_buildbucket_id') or 'led-launch-' + self.m.uuid.random()
-          public = builder_config.general.manifest == BuilderConfig.General.PUBLIC
-          is_cq = builder_config.id.type == BuilderConfig.Id.CQ
-          gs_bucket = ('staging-chromeos-image-archive'
-                       if self.is_staging else 'chromeos-image-archive')
-          cached_container_gs_path = (
-              f'gs://{gs_bucket}/' +
-              self._cft_container_cache_path(parent_build_id, public, is_cq))
-          # if test train then reduce it to 5 seconds to explore all code path for 100% code coverage
-          timeout = 1 * 25 * 60 if self.m.cros_tags.get_single_value(
-              'parent_buildbucket_id') else 5
-          interval = 1 * 60 if self.m.cros_tags.get_single_value(
-              'parent_buildbucket_id') else 1
-
-          cft_cache_build_enabled = self._should_run_cft_cache_build()
-
-          response = None
-          # check if container info exists for parent builder in gcs. Skips building if found or creates fresh containers.
-          if cft_cache_build_enabled:
-            response = self._get_cached_container_metadata_gcs(
-                gs_path=cached_container_gs_path, timeout=timeout,
-                interval=interval)
-          if response is None:
-            # add status file in gcs for other builders from same parent so that they don't make fresh containers.
-            if cft_cache_build_enabled:
-              self._update_container_info_gcs(
-                  status='started', parent_build_id=parent_build_id,
-                  public=public, build_test_container_response=None,
-                  is_cq=is_cq)
-            BuildTestServiceContainers = \
-              self.m.cros_build_api.TestService.BuildTestServiceContainers
-            version = self.container_version
-            presentation.step_summary_text = "version: '{}'".format(version)
-
-            response = BuildTestServiceContainers(
-                self._generate_build_test_service_container_request(
-                    version, build_id, builder_config), timeout=1 * 60 * 60)
-
-            # update status file in gcs for other builders from same parent to read container info.
-            if cft_cache_build_enabled:
-              self._update_container_info_gcs(
-                  status='completed', parent_build_id=parent_build_id,
-                  public=public, build_test_container_response=response,
-                  is_cq=is_cq)
+          response = self.m.cft_container_cache.get_or_build(
+              builder_config,
+              build_fn=lambda: self._build_test_service_containers(
+                  builder_config, presentation),
+          )
 
           # Set up links to built containers.
           container_metadata = ContainerMetadata()

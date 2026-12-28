@@ -6,17 +6,17 @@
 
 from PB.recipe_modules.chromeos.build_menu.build_menu import BuildMenuProperties
 
+from .api import BuildMenuApi as API
+from .test_api import BuildMenuTestApi as TEST_API
+
 DEPS = [
     'recipe_engine/buildbucket',
     'recipe_engine/context',
     'recipe_engine/file',
     'recipe_engine/path',
-    'recipe_engine/raw_io',
     'recipe_engine/step',
-    'recipe_engine/time',
-    'recipe_engine/uuid',
-    'depot_tools/gsutil',
     'bot_cost',
+    'cft_container_cache',
     'chrome',
     'cros_artifacts',
     'cros_build_api',
@@ -47,6 +47,3 @@ DEPS = [
 
 
 PROPERTIES = BuildMenuProperties
-
-from .api import BuildMenuApi as API
-from .test_api import BuildMenuTestApi as TEST_API
