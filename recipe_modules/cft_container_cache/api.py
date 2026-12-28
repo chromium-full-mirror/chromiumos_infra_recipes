@@ -14,13 +14,34 @@ same orchestrator ("siblings").
 """
 
 import json
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 from google.protobuf import json_format
 
 from PB.chromite.api.test import BuildTestServiceContainersResponse
 from PB.chromiumos.builder_config import BuilderConfig
 from recipe_engine import recipe_api
+
+_TAG_KEY = 'cft_container_cache'
+_PROPERTY_KEY = 'cft_container_cache'
+
+
+def _build_service_account(build) -> str:
+  """Return the service account for a Buildbucket build, or '' if absent."""
+  if build.infra.swarming.task_service_account:
+    return build.infra.swarming.task_service_account
+  if 'service_account' in build.infra.backend.config:
+    service_account = build.infra.backend.config['service_account']
+    if isinstance(service_account, str) and service_account:
+      return service_account
+  return ''
+
+
+def _is_valid_cache_response(
+    response: BuildTestServiceContainersResponse) -> bool:
+  """Return whether `response` has at least one container and all succeeded."""
+  return bool(response.results) and all(
+      result.HasField('success') for result in response.results)
 
 
 class CftContainerCacheApi(recipe_api.RecipeApi):
@@ -34,6 +55,51 @@ class CftContainerCacheApi(recipe_api.RecipeApi):
     return (self.m.cros_version.version.milestone > 126 or
             (self.m.cros_version.version.milestone == 126 and
              self.m.cros_version.version.is_after('15870.0.0')))
+
+  def _bb_cache_context(
+      self, builder_config: BuilderConfig) -> Tuple[Optional[int], str, str]:
+    """Return Buildbucket cache key fields, or (None, '', '') if ineligible.
+
+    Returns (parent_id, cache_scope, service_account) when the build is
+    eligible for Buildbucket CFT container caching: supported CrOS version,
+    non-empty ancestor_ids, not launched by led, and non-empty service account.
+    """
+    current_build = self.m.buildbucket.build
+    if (not self._should_run_cft_cache_build() or
+        not current_build.ancestor_ids or self.m.led.launched_by_led or
+        current_build.infra.led.shadowed_bucket):
+      return None, '', ''
+    current_sa = _build_service_account(current_build)
+    if not current_sa:
+      return None, '', ''
+    public = builder_config.general.manifest == BuilderConfig.General.PUBLIC
+    cache_scope = 'public' if public else 'private'
+    return current_build.ancestor_ids[-1], cache_scope, current_sa
+
+  def _publish_started(self, cache_scope: str) -> None:
+    """Tag this build as a CFT cache producer and publish status='started'."""
+    self.m.cros_tags.add_tags_to_current_build(**{_TAG_KEY: cache_scope})
+    self.m.easy.set_properties_step(
+        step_name='publish container cache status: started',
+        **{_PROPERTY_KEY: {
+            'status': 'started'
+        }},
+    )
+
+  def _publish_completed(self,
+                         response: BuildTestServiceContainersResponse) -> None:
+    """Publish status='completed' when `response` has all-successful results."""
+    if not _is_valid_cache_response(response):
+      return
+    self.m.easy.set_properties_step(
+        step_name='publish container cache status: completed',
+        **{
+            _PROPERTY_KEY: {
+                'status': 'completed',
+                'response': json_format.MessageToDict(response),
+            }
+        },
+    )
 
   def _read_container_info_gcs_file(
       self, gs_path) -> Optional[BuildTestServiceContainersResponse]:
@@ -180,6 +246,7 @@ class CftContainerCacheApi(recipe_api.RecipeApi):
         'parent_buildbucket_id') else 1
 
     cft_cache_build_enabled = self._should_run_cft_cache_build()
+    bb_parent_id, bb_cache_scope, _ = self._bb_cache_context(builder_config)
 
     response = None
     if cft_cache_build_enabled:
@@ -194,6 +261,8 @@ class CftContainerCacheApi(recipe_api.RecipeApi):
             build_test_container_response=None,
             is_cq=is_cq,
         )
+      if bb_parent_id:
+        self._publish_started(bb_cache_scope)
       response = build_fn()
       if cft_cache_build_enabled:
         self._update_container_info_gcs(
@@ -203,4 +272,6 @@ class CftContainerCacheApi(recipe_api.RecipeApi):
             build_test_container_response=response,
             is_cq=is_cq,
         )
+      if bb_parent_id:
+        self._publish_completed(response)
     return response

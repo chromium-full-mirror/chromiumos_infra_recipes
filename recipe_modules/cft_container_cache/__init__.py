@@ -9,6 +9,7 @@ from .api import CftContainerCacheApi as API
 DEPS = [
     'recipe_engine/buildbucket',
     'recipe_engine/file',
+    'recipe_engine/led',
     'recipe_engine/path',
     'recipe_engine/raw_io',
     'recipe_engine/step',
@@ -18,4 +19,5 @@ DEPS = [
     'cros_infra_config',
     'cros_tags',
     'cros_version',
+    'easy',
 ]
