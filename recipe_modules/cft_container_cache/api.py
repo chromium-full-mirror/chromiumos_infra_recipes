@@ -2,28 +2,53 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-"""Cache for CFT test service container metadata across sibling child builds.
+"""Authenticated Buildbucket cache for CFT test service containers.
 
 ChromeOS orchestrators (e.g. cq-orchestrator, release-main-orchestrator,
 snapshot-orchestrator) schedule many board builds in parallel from the same
 source tree. Because CFT test-service containers (cros-dut, cros-provision,
 etc.) depend only on the CrOS version and public/private manifest visibility,
-this module lets one child build ("producer") build them and share the
-resulting BuildTestServiceContainersResponse with the other child builds of the
-same orchestrator ("siblings").
+this module lets one child build ("producer") build them and publish the
+resulting BuildTestServiceContainersResponse to its own Buildbucket
+output.properties. Other child builds scheduled by the same parent orchestrator
+("siblings") discover matching producers via Buildbucket, verify they share the
+exact same parent build (ancestor_ids[-1]), project, manifest visibility tag,
+and service account, and adopt the published metadata instead of rebuilding.
 """
 
-import json
-from typing import Callable, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from google.protobuf import json_format
 
 from PB.chromite.api.test import BuildTestServiceContainersResponse
 from PB.chromiumos.builder_config import BuilderConfig
+from PB.go.chromium.org.luci.buildbucket.proto import (builder_common as
+                                                       builder_common_pb2)
+from PB.go.chromium.org.luci.buildbucket.proto import (builds_service as
+                                                       builds_service_pb2)
+from PB.go.chromium.org.luci.buildbucket.proto import common as bb_common_pb2
 from recipe_engine import recipe_api
 
 _TAG_KEY = 'cft_container_cache'
 _PROPERTY_KEY = 'cft_container_cache'
+_SEARCH_FIELDS = (
+    'id',
+    'builder',
+    'status',
+    'tags',
+    'infra.backend.config',
+    'infra.swarming.task_service_account',
+)
+_GET_FIELDS = (
+    'id',
+    'builder',
+    'status',
+    'output.properties',
+    'infra.backend.config',
+    'infra.swarming.task_service_account',
+)
+_TIMEOUT_SECS = 25 * 60
+_POLL_INTERVAL_SECS = 60
 
 
 def _build_service_account(build) -> str:
@@ -42,6 +67,47 @@ def _is_valid_cache_response(
   """Return whether `response` has at least one container and all succeeded."""
   return bool(response.results) and all(
       result.HasField('success') for result in response.results)
+
+
+def _candidate_poll_order(candidate) -> int:
+  """Return an ascending sort key so the best sibling builds are polled first.
+
+  Lower values are polled earlier:
+    0: SUCCESS builds (most likely to already have a completed cache payload).
+    1: In-progress builds (not yet ended; may complete while we poll).
+    2: Other ended builds (FAILURE/CANCELED; still checked once in case
+       containers succeeded and were published before a later step failed).
+  """
+  if candidate.status == bb_common_pb2.SUCCESS:
+    return 0
+  if not candidate.status & bb_common_pb2.ENDED_MASK:
+    return 1
+  return 2
+
+
+def _parse_cache_response(
+    build) -> Optional[BuildTestServiceContainersResponse]:
+  """Parse a completed container cache response from output.properties."""
+  output_props = json_format.MessageToDict(build.output.properties)
+  cache_entry = output_props.get(_PROPERTY_KEY)
+  if not isinstance(cache_entry, dict):
+    return None
+  if cache_entry.get('status') != 'completed':
+    return None
+  response_dict = cache_entry.get('response')
+  if not isinstance(response_dict, dict):
+    return None
+  try:
+    response = json_format.ParseDict(
+        response_dict,
+        BuildTestServiceContainersResponse(),
+        ignore_unknown_fields=True,
+    )
+  except (json_format.ParseError, TypeError, ValueError):
+    return None
+  if not _is_valid_cache_response(response):
+    return None
+  return response
 
 
 class CftContainerCacheApi(recipe_api.RecipeApi):
@@ -76,6 +142,127 @@ class CftContainerCacheApi(recipe_api.RecipeApi):
     cache_scope = 'public' if public else 'private'
     return current_build.ancestor_ids[-1], cache_scope, current_sa
 
+  def _find_matching_siblings(self, parent_id: int, cache_scope: str,
+                              current_sa: str):
+    """Search Buildbucket for sibling child builds sharing the cache key.
+
+    Omits a bucket filter so CQ orchestrator children across board and partner
+    buckets still share containers; exact service account equality isolates
+    postsubmit from chromiumos builds under snapshot-orchestrator. Keeps the
+    runtime tag filter in BuildPredicate so large orchestrators (129+ release
+    children) do not truncate at Buildbucket's 100-build default page size.
+    """
+    current_build = self.m.buildbucket.build
+    expected_tag = bb_common_pb2.StringPair(key=_TAG_KEY, value=cache_scope)
+    predicate = builds_service_pb2.BuildPredicate(
+        child_of=parent_id,
+        builder=builder_common_pb2.BuilderID(
+            project=current_build.builder.project),
+        tags=[expected_tag],
+    )
+    candidates = self.m.buildbucket.search(
+        predicate,
+        fields=_SEARCH_FIELDS,
+        step_name='search sibling cache builds',
+    )
+    matching = [
+        candidate for candidate in candidates
+        if candidate.id != current_build.id and expected_tag in candidate.tags
+        and _build_service_account(candidate) == current_sa
+    ]
+    matching.sort(key=_candidate_poll_order)
+    return matching
+
+  def _poll_siblings_once(
+      self,
+      pending_ids: List[int],
+      current_sa: str,
+  ) -> Tuple[Optional[int], Optional[BuildTestServiceContainersResponse],
+             List[int]]:
+    """Check each pending sibling build once via buildbucket.get."""
+    next_pending_ids = []
+    for candidate_id in pending_ids:
+      try:
+        full_build = self.m.buildbucket.get(
+            candidate_id,
+            fields=_GET_FIELDS,
+            step_name=f'get sibling {candidate_id}',
+        )
+      except recipe_api.StepFailure:
+        # Keep pending on transient RPC errors so the next poll can retry.
+        next_pending_ids.append(candidate_id)
+        continue
+
+      if _build_service_account(full_build) != current_sa:
+        continue
+      cached_response = _parse_cache_response(full_build)
+      if cached_response is not None:
+        return candidate_id, cached_response, []
+      if not full_build.status & bb_common_pb2.ENDED_MASK:
+        next_pending_ids.append(candidate_id)
+
+    return None, None, next_pending_ids
+
+  def _get_cached_containers(
+      self,
+      parent_id: int,
+      cache_scope: str,
+      current_sa: str,
+      timeout: int = _TIMEOUT_SECS,
+      interval: int = _POLL_INTERVAL_SECS,
+  ) -> Optional[BuildTestServiceContainersResponse]:
+    """Look up and poll authenticated sibling builds for cached containers."""
+    with self.m.step.nest(
+        'cached container info from buildbucket') as presentation:
+      try:
+        candidates = self._find_matching_siblings(parent_id, cache_scope,
+                                                  current_sa)
+      except recipe_api.StepFailure as err:
+        presentation.step_summary_text = (
+            f'sibling cache search failed ({err}), building fresh')
+        return None
+
+      if not candidates:
+        presentation.step_summary_text = (
+            'no matching sibling cache producers, building fresh')
+        return None
+
+      pending_ids = [candidate.id for candidate in candidates]
+      start_time = self.m.time.time()
+      attempt_counter = 1
+      while pending_ids:
+        with self.m.step.nest(
+            f'attempt-{attempt_counter}') as interval_presentation:
+          matched_id, cached_response, pending_ids = self._poll_siblings_once(
+              pending_ids, current_sa)
+          if cached_response is not None:
+            interval_presentation.step_summary_text = (
+                f'cached container found from build {matched_id} '
+                f'in attempt-{attempt_counter}')
+            presentation.step_summary_text = (
+                f'cached test container found from build {matched_id}')
+            return cached_response
+
+          if not pending_ids:
+            msg = ('all matching producers ended without a valid cache '
+                   'payload, building fresh')
+            interval_presentation.step_summary_text = msg
+            presentation.step_summary_text = msg
+            return None
+
+          interval_presentation.step_summary_text = (
+              f'no cached container found in attempt-{attempt_counter}')
+
+        remaining = timeout - (self.m.time.time() - start_time)
+        if remaining <= 0:
+          break
+        self.m.time.sleep(min(interval, remaining))
+        attempt_counter += 1
+
+      presentation.step_summary_text = (
+          'no cached container found at timeout, building fresh')
+      return None
+
   def _publish_started(self, cache_scope: str) -> None:
     """Tag this build as a CFT cache producer and publish status='started'."""
     self.m.cros_tags.add_tags_to_current_build(**{_TAG_KEY: cache_scope})
@@ -101,177 +288,21 @@ class CftContainerCacheApi(recipe_api.RecipeApi):
         },
     )
 
-  def _read_container_info_gcs_file(
-      self, gs_path) -> Optional[BuildTestServiceContainersResponse]:
-    """Read a GCS cache file and parse it if status is 'completed'."""
-    with self.m.step.nest('reading cached container info from gs path: ' +
-                          gs_path) as presentation:
-      response = self.m.gsutil.cat(
-          gs_path,
-          stdout=self.m.raw_io.output_text(name='cat results',
-                                           add_output_log=True),
-          ok_ret=(0, 1),
-          use_retry_wrapper=True,
-      )
-      presentation.logs['cached container gcs'] = response.stdout
-      if response.stdout:
-        try:
-          response_json = json.loads(response.stdout.strip())
-          status = response_json.get('status')
-          if status == 'completed':
-            builder_response = BuildTestServiceContainersResponse()
-            builder_response = json_format.Parse(response.stdout,
-                                                 builder_response,
-                                                 ignore_unknown_fields=True)
-            return builder_response
-          presentation.step_summary_text = "status: '{}'".format(status)
-        except json.JSONDecodeError as e:  # pragma: no cover
-          presentation.step_summary_text = "JSON decoding failed: '{}'".format(
-              str(e))
-        except Exception as e:  # pragma: no cover # pylint: disable=broad-except
-          presentation.step_summary_text = "Unexpected error: '{}'".format(
-              str(e))
-      return None
-
-  def _get_cached_container_metadata_gcs(
-      self, gs_path, timeout,
-      interval) -> Optional[BuildTestServiceContainersResponse]:
-    """Poll GCS files under `gs_path` for cached container metadata."""
-    with self.m.step.nest('cached container info from gcs') as presentation:
-      start_time = self.m.time.time()
-      attempt_counter = 1
-      # Run the loop for {timeout} seconds at {interval} seconds.
-      while self.m.time.time() - start_time < timeout:
-        with self.m.step.nest(
-            'attempt-{}'.format(attempt_counter)) as interval_presentation:
-          try:
-            response = self.m.gsutil.list(
-                gs_path,
-                timeout=1 * 60,
-                stdout=self.m.raw_io.output_text(name='ls results',
-                                                 add_output_log=True),
-                ok_ret=(0, 1),
-            )
-          except recipe_api.StepFailure as e:
-            interval_presentation.step_summary_text = (
-                "Attempt failed due to unexpected error: '{}'".format(e))
-            self.m.time.sleep(interval, with_step=True)
-            attempt_counter = attempt_counter + 1
-            continue
-          if response.stdout:
-            for uri in response.stdout.split():
-              container_info = self._read_container_info_gcs_file(uri)
-              if container_info:
-                interval_presentation.step_summary_text = (
-                    'cached container found in attempt-{}'.format(
-                        attempt_counter))
-                presentation.step_summary_text = (
-                    "cached test container found at :'{}'".format(uri))
-                presentation.logs['related gcs files'] = response.stdout
-                return container_info
-          else:
-            msg = ('no files present, builder should build fresh container '
-                   'and upload to gcs')
-            interval_presentation.step_summary_text = msg
-            presentation.step_summary_text = msg
-            return None
-          self.m.time.sleep(interval)
-          interval_presentation.step_summary_text = (
-              'no cached container found in attempt-{}'.format(attempt_counter))
-          attempt_counter = attempt_counter + 1
-
-      presentation.step_summary_text = (
-          'no cached container found at timeout, builder should build fresh '
-          'container and upload to gcs')
-      return None
-
-  def _cft_container_cache_path(self, parent_build_id, public, is_cq):
-    """Return the GCS directory path for cached CFT container metadata."""
-    parts = ['cft-container-json']
-    if is_cq:
-      parts.append('cq')
-    parts.append('public' if public else 'private')
-    parts.append(parent_build_id)
-    return self.m.path.join(*parts)
-
-  def _update_container_info_gcs(self, status, parent_build_id, public,
-                                 build_test_container_response=None,
-                                 is_cq=False):
-    """Upload container build progress and metadata to GCS."""
-    with self.m.step.nest('update test service container build progress as: ' +
-                          status) as presentation:
-      if build_test_container_response:
-        container_build_update = json_format.MessageToDict(
-            build_test_container_response)
-        container_build_update['status'] = status
-      else:
-        container_build_update = {'status': status}
-
-      build_id = self.m.buildbucket.build.id or 'led'
-      with self.m.step.nest('writing update to local file'):
-        tmp_dir = self.m.path.mkdtemp(prefix='cft-builder-json')
-        file_path = tmp_dir.joinpath(str(build_id) + '.json')
-        self.m.file.write_json('Writing response', file_path,
-                               container_build_update)
-      gs_path = self.m.path.join(
-          self._cft_container_cache_path(parent_build_id, public, is_cq),
-          str(build_id) + '.json')
-      gs_bucket = ('staging-chromeos-image-archive'
-                   if self.m.cros_infra_config.is_staging else
-                   'chromeos-image-archive')
-      self.m.gsutil.upload(file_path, gs_bucket, gs_path)
-      presentation.logs['gs upload path'] = f'gs://{gs_bucket}/{gs_path}'
-
   def get_or_build(
       self,
       builder_config: BuilderConfig,
       build_fn: Callable[[], BuildTestServiceContainersResponse],
   ) -> BuildTestServiceContainersResponse:
     """Return cached sibling containers, or call `build_fn` and publish."""
-    parent_build_id = self.m.cros_tags.get_single_value(
-        'parent_buildbucket_id') or 'led-launch-' + self.m.uuid.random()
-    public = builder_config.general.manifest == BuilderConfig.General.PUBLIC
-    is_cq = builder_config.id.type == BuilderConfig.Id.CQ
-    gs_bucket = ('staging-chromeos-image-archive'
-                 if self.m.cros_infra_config.is_staging else
-                 'chromeos-image-archive')
-    cached_container_gs_path = (
-        f'gs://{gs_bucket}/' +
-        self._cft_container_cache_path(parent_build_id, public, is_cq))
-    # If test train then reduce it to 5 seconds to explore all code paths for
-    # 100% code coverage.
-    timeout = 1 * 25 * 60 if self.m.cros_tags.get_single_value(
-        'parent_buildbucket_id') else 5
-    interval = 1 * 60 if self.m.cros_tags.get_single_value(
-        'parent_buildbucket_id') else 1
+    parent_id, cache_scope, current_sa = self._bb_cache_context(builder_config)
+    if parent_id:
+      cached_response = self._get_cached_containers(parent_id, cache_scope,
+                                                    current_sa)
+      if cached_response is not None:
+        return cached_response
+      self._publish_started(cache_scope)
 
-    cft_cache_build_enabled = self._should_run_cft_cache_build()
-    bb_parent_id, bb_cache_scope, _ = self._bb_cache_context(builder_config)
-
-    response = None
-    if cft_cache_build_enabled:
-      response = self._get_cached_container_metadata_gcs(
-          gs_path=cached_container_gs_path, timeout=timeout, interval=interval)
-    if response is None:
-      if cft_cache_build_enabled:
-        self._update_container_info_gcs(
-            status='started',
-            parent_build_id=parent_build_id,
-            public=public,
-            build_test_container_response=None,
-            is_cq=is_cq,
-        )
-      if bb_parent_id:
-        self._publish_started(bb_cache_scope)
-      response = build_fn()
-      if cft_cache_build_enabled:
-        self._update_container_info_gcs(
-            status='completed',
-            parent_build_id=parent_build_id,
-            public=public,
-            build_test_container_response=response,
-            is_cq=is_cq,
-        )
-      if bb_parent_id:
-        self._publish_completed(response)
+    response = build_fn()
+    if parent_id:
+      self._publish_completed(response)
     return response
