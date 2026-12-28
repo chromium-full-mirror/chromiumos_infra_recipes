@@ -33,7 +33,6 @@ def RunSteps(api: RecipeApi, properties: PresubmitCqProperties):
   commit = api.buildbucket.build.input.gitiles_commit
   changes = api.buildbucket.build.input.gerrit_changes
   input_props = {}
-  bucket = 'infra'
 
   force_fullcheckout = False
   if len(
@@ -72,8 +71,8 @@ def RunSteps(api: RecipeApi, properties: PresubmitCqProperties):
     tags = api.cros_tags.make_schedule_tags(commit)
 
     request = api.buildbucket.schedule_request(
-        builder=builder, bucket=bucket, critical=True, tags=tags,
-        properties=child_props, exe_cipd_version=exe_cipd_version,
+        builder=builder, critical=True, tags=tags, properties=child_props,
+        exe_cipd_version=exe_cipd_version,
         swarming_parent_run_id=api.swarming.task_id, inherit_buildsets=False)
     child = api.buildbucket.schedule([request])[0]
     presentation.links[builder] = api.buildbucket.build_url(build_id=child.id)
