@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import shlex
 import ssl
 import struct
 import sys
@@ -53,6 +54,42 @@ DEFAULT_MAX_DURATION_SECS = 540.0
 # tolerance for filesystem timestamp rounding) so a failed container setup
 # cannot re-upload stale results from the persistent workspace.
 STALE_TWISTER_MTIME_SKEW_SECS = 5
+MAX_RETRY_FAILED = 5
+ALLOWED_PLATFORMS = frozenset({
+    "it8xxx2/it82002aw",
+    "npcx9/npcx9m7f",
+    "realtek/rts5912",
+})
+SRAM_FLAGS = frozenset({"-r", "--sram"})
+_ALLOWED_BOOL_FLAGS = frozenset({
+    "-r",
+    "--sram",
+    "-b",
+    "--build-only",
+    "-v",
+    "--verbose",
+    "-n",
+    "--no-clean",
+    "-c",
+    "--clobber-output",
+    "--no-shadow",
+    "--no-upload-cros-rdb",
+})
+_TAG_VALUE_FLAGS = frozenset({"-t", "--tag"})
+_EXCLUDE_TAG_VALUE_FLAGS = frozenset({"-e", "--exclude-tag"})
+_EXTRA_DEF_FLAGS = frozenset({"-x", "--extra-args"})
+_INT_VALUE_FLAGS = frozenset({"--retry-failed"})
+_ALL_VALUE_FLAGS = (
+    _TAG_VALUE_FLAGS | _EXCLUDE_TAG_VALUE_FLAGS | _EXTRA_DEF_FLAGS
+    | _INT_VALUE_FLAGS)
+_BOARD_ID_RE = re.compile(r"[0-9A-Fa-f]{24}")
+_TAG_VALUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_INT_VALUE_RE = re.compile(r"[0-9]+")
+_CONFIG_DEF_RE = re.compile(r"CONFIG_[A-Z0-9_]+=[A-Za-z0-9._+-]+")
+_SNIPPET_DEF_RE = re.compile(
+    r"SNIPPET=[A-Za-z0-9][A-Za-z0-9._-]*(?:;[A-Za-z0-9][A-Za-z0-9._-]*)*")
+_TEST_PATH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+_TEST_SCENARIO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@:\[\]-]*")
 
 # Maps snapshot.xml <project path="..."> attributes to container paths.
 SNAPSHOT_REPO_MAP = {
@@ -218,18 +255,128 @@ def resolve_workspace_host_dir(board_id):
   return f"/usr/local/ec-workspaces/dagwood-{board_id}"
 
 
-def construct_test_cmd(args, board_id, repo_revisions=None):
-  # Build the dagwood helper script command line.
+def _validate_extra_arg_value(flag, value):
+  """Validates the value paired with an allowlisted extra_args flag."""
+  if not isinstance(value, str) or not value:
+    raise ValueError(f"Missing value for {flag!r} in extra_args")
+  if flag in _TAG_VALUE_FLAGS or flag in _EXCLUDE_TAG_VALUE_FLAGS:
+    if not _TAG_VALUE_RE.fullmatch(value):
+      raise ValueError(f"Invalid tag value for {flag!r}: {value!r}")
+    return
+  if flag in _INT_VALUE_FLAGS:
+    if (not _INT_VALUE_RE.fullmatch(value) or len(value) > 4 or
+        int(value) > MAX_RETRY_FAILED):
+      raise ValueError(f"Invalid integer value for {flag!r}: {value!r} "
+                       f"(must be 0..{MAX_RETRY_FAILED})")
+    return
+  if flag in _EXTRA_DEF_FLAGS:
+    if _CONFIG_DEF_RE.fullmatch(value):
+      return
+    if _SNIPPET_DEF_RE.fullmatch(value):
+      snippets = value.split("=", 1)[1].split(";")
+      if "sram-only" in snippets:
+        raise ValueError(
+            "Use --sram instead of passing SNIPPET=sram-only in extra_args")
+      return
+    raise ValueError(f"Disallowed CMake definition for {flag!r}: {value!r} "
+                     "(only CONFIG_* and non-sram-only SNIPPET are allowed)")
+  raise ValueError(f"Unsupported extra_args flag: {flag!r}")
+
+
+def _validate_extra_args(extra_args):
+  """Validates extra_args against a strict allowlist.
+
+  Rejects '--', '+'-prefixed argfiles, combined short-flag clusters (e.g.
+  '-rb'), abbreviated long options (e.g. '--sra'), positional tokens,
+  SNIPPET=... combined with -r/--sram, and any flag outside the allowlist.
+  """
+  has_sram = False
+  has_snippet = False
+  validated = []
+  tokens = list(extra_args)
+  idx = 0
+
+  while idx < len(tokens):
+    arg = tokens[idx]
+    if not isinstance(arg, str) or not arg:
+      raise ValueError(f"Invalid empty extra_args entry: {arg!r}")
+    if arg == "--" or arg.startswith("+"):
+      raise ValueError(f"Disallowed extra_args token: {arg!r}")
+
+    if arg in _ALLOWED_BOOL_FLAGS:
+      if arg in SRAM_FLAGS:
+        has_sram = True
+      validated.append(arg)
+      idx += 1
+      continue
+
+    if "=" in arg:
+      flag, value = arg.split("=", 1)
+      # Only long flags and Twister's -x=KEY=VAL syntax accept inline '='.
+      if flag not in _ALL_VALUE_FLAGS or (not flag.startswith("--") and
+                                          flag != "-x"):
+        raise ValueError(f"Disallowed extra_args token: {arg!r}")
+      _validate_extra_arg_value(flag, value)
+      if flag in _EXTRA_DEF_FLAGS and value.startswith("SNIPPET="):
+        has_snippet = True
+      validated.append(arg)
+      idx += 1
+      continue
+
+    if arg in _ALL_VALUE_FLAGS:
+      if idx + 1 >= len(tokens):
+        raise ValueError(f"Missing value for {arg!r} in extra_args")
+      value = tokens[idx + 1]
+      _validate_extra_arg_value(arg, value)
+      if arg in _EXTRA_DEF_FLAGS and value.startswith("SNIPPET="):
+        has_snippet = True
+      validated.extend([arg, value])
+      idx += 2
+      continue
+
+    raise ValueError(f"Disallowed extra_args token: {arg!r}")
+
+  if has_sram and has_snippet:
+    raise ValueError(
+        "SNIPPET=... cannot be combined with -r/--sram in extra_args")
+
+  return validated
+
+
+def _validate_flag_value(name, value, pattern, forbid_parent=False):
+  """Validates a structured ./dagwood option value against pattern."""
+  if not isinstance(value, str) or not pattern.fullmatch(value):
+    raise ValueError(f"Invalid {name} value: {value!r}")
+  if forbid_parent and ".." in value.split("/"):
+    raise ValueError(f"Invalid {name} value containing '..': {value!r}")
+
+
+def _build_dagwood_cmd(args, board_id, extra_args):
+  _validate_flag_value("board_id", board_id, _BOARD_ID_RE)
   cmd_parts = ["./dagwood", "--board-id", board_id]
-  platforms = args.platform if args.platform else ["realtek/rts5912"]
-  for p in platforms:
-    cmd_parts.extend(["-p", p])
+  platforms = list(args.platform) if args.platform else ["realtek/rts5912"]
+  if len(platforms) != 1:
+    raise ValueError(
+        f"Expected exactly 1 platform, got {len(platforms)}: {platforms!r}")
+  platform = platforms[0]
+  if platform not in ALLOWED_PLATFORMS:
+    raise ValueError(f"Unsupported platform: {platform!r}")
+  cmd_parts.extend(["-p", platform])
   for tp in args.test_path:
+    _validate_flag_value("test_path", tp, _TEST_PATH_RE, forbid_parent=True)
     cmd_parts.extend(["-T", tp])
   for sc in args.test_scenario:
+    _validate_flag_value("test_scenario", sc, _TEST_SCENARIO_RE)
     cmd_parts.extend(["-s", sc])
-  for extra in args.extra_args:
+  for extra in extra_args:
     cmd_parts.append(extra)
+  return shlex.join(cmd_parts)
+
+
+def construct_test_cmd(args, board_id, repo_revisions=None):
+  # Build the dagwood helper script command line.
+  validated_extra = _validate_extra_args(args.extra_args)
+  dagwood_cmd = _build_dagwood_cmd(args, board_id, validated_extra)
 
   steps = [
       "rm -f /workspace/src/platform/ec/twister-out/twister.json "
@@ -252,12 +399,12 @@ def construct_test_cmd(args, board_id, repo_revisions=None):
     steps.append(" ".join(sync_cmds))
 
   if not args.skip_dagwood_firmware_update:
-    steps.append(
-        "cd /workspace/src/platform/dagwood && "
-        f"./build_from_chroot.py -f --flasher dfu --board-id {board_id}")
+    steps.append("cd /workspace/src/platform/dagwood && "
+                 f"./build_from_chroot.py -f --flasher dfu "
+                 f"--board-id {shlex.quote(board_id)}")
 
   # dagwood helper script must be run from the EC directory.
-  steps.append(f"cd /workspace/src/platform/ec && {' '.join(cmd_parts)}")
+  steps.append(f"cd /workspace/src/platform/ec && {dagwood_cmd}")
 
   return " && ".join(steps)
 

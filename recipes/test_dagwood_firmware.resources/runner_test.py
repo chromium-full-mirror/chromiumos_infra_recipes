@@ -444,6 +444,150 @@ class RunnerTest(unittest.TestCase):
             "rm -f /workspace/src/platform/ec/twister-out/twister.json "
             "/workspace/twister-out/twister.json && "))
 
+  def test_construct_test_cmd_allows_expected_flags_and_iterator(self):
+    cmd = runner.construct_test_cmd(
+        _make_args(
+            extra_args=iter([
+                "-r",
+                "-b",
+                "-v",
+                "-n",
+                "-c",
+                "--no-shadow",
+                "--no-upload-cros-rdb",
+                "--retry-failed",
+                "1",
+                "-e",
+                "slow",
+                "--extra-args",
+                "CONFIG_BAR=y",
+                "-t",
+                "uart",
+                "--tag=spi",
+            ])),
+        "36353831343251190031004D",
+    )
+    self.assertIn(
+        "./dagwood --board-id 36353831343251190031004D "
+        "-p it8xxx2/it82002aw -r -b -v -n -c --no-shadow --no-upload-cros-rdb "
+        "--retry-failed 1 -e slow --extra-args CONFIG_BAR=y -t uart --tag=spi",
+        cmd,
+    )
+
+  def test_construct_test_cmd_quotes_shell_metacharacters(self):
+    cmd = runner.construct_test_cmd(
+        _make_args(
+            test_scenario=["aic.fan[25]"],
+            extra_args=["--sram", "-x=CONFIG_FOO=1"],
+        ),
+        "36353831343251190031004D",
+    )
+    self.assertEqual(cmd.count("'aic.fan[25]'"), 1)
+
+    snippet_cmd = runner.construct_test_cmd(
+        _make_args(extra_args=["-x=SNIPPET=a;b"]),
+        "36353831343251190031004D",
+    )
+    self.assertIn("'-x=SNIPPET=a;b'", snippet_cmd)
+
+  def test_construct_test_cmd_rejects_disallowed_extra_args(self):
+    for bad_args in (
+        ["--board-id", "36353831343251190031004E"],
+        ["--board-id=OTHER"],
+        ["--board=OTHER"],
+        ["-d", "/dev/ttyACM9"],
+        ["-d/dev/ttyACM9"],
+        ["--device-serial", "/dev/ttyACM9"],
+        ["--hardware-map", "map.yaml"],
+        ["--", "--hardware-map=map.yaml"],
+        ["--"],
+        ["+/etc/shadow"],
+        ["-t", "+/etc/shadow"],
+        ["-t", "-r"],
+        ["-t=uart"],
+        ["-tuart"],
+        ["-rb"],
+        ["-br"],
+        ["--sra"],
+        ["--sram=1"],
+        ["-v=1"],
+        ["-aarm"],
+        ["-Xuart_bridge"],
+        ["-x", "--board-id=OTHER", "CONFIG_FOO=1"],
+        ["-x=FOO=1"],
+        ["-x=CMAKE_C_COMPILER=/bin/sh"],
+        ["-x=CONFIG_FOO=1\n"],
+        ["-x=SNIPPET=sram-only"],
+        ["-x=SNIPPET=foo;sram-only"],
+        ["--sram", "-x=SNIPPET=a;b"],
+        ["-r", "--extra-args", "SNIPPET=a"],
+        ["--flash-command=../dagwood/flash.py,--board-id,OTHER"],
+        ["--pytest-args=--board-id=OTHER"],
+        ["--pre-script=/tmp/evil.sh"],
+        ["--gcov-tool=/bin/sh"],
+        ["--generate-hardware-map=map.yaml"],
+        ["--retry-failed", "abc"],
+        ["--retry-failed", "6"],
+        ["--retry-failed", "100"],
+        ["--retry-failed", "00001"],
+        ["--retry-failed"],
+        ["-t"],
+        [""],
+        ["positional"],
+    ):
+      with self.assertRaises(ValueError, msg=f"args={bad_args}"):
+        runner.construct_test_cmd(
+            _make_args(extra_args=bad_args),
+            "36353831343251190031004D",
+        )
+
+  def test_construct_test_cmd_rejects_invalid_structured_args(self):
+    valid_id = "36353831343251190031004D"
+    for bad_id in ("", "SHORT", "36353831343251190031004D\n",
+                   "36353831343251190031004G"):
+      with self.assertRaises(ValueError, msg=f"board_id={bad_id!r}"):
+        runner.construct_test_cmd(_make_args(), bad_id)
+    for overrides in (
+        {
+            "platform": ["--board-id=OTHER"]
+        },
+        {
+            "platform": ["+/etc/shadow"]
+        },
+        {
+            "platform": ["realtek/rts5912;true"]
+        },
+        {
+            "platform": ["native_sim"]
+        },
+        {
+            "platform": ["unit_testing"]
+        },
+        {
+            "platform": ["realtek/../npcx9/npcx9m7f"]
+        },
+        {
+            "platform": ["it8xxx2/it82002aw", "npcx9/npcx9m7f"]
+        },
+        {
+            "test_path": ["+/etc/shadow"]
+        },
+        {
+            "test_path": ["-T"]
+        },
+        {
+            "test_path": ["zephyr/../etc"]
+        },
+        {
+            "test_scenario": ["--pre-script=x"]
+        },
+        {
+            "test_scenario": ["+/etc/shadow"]
+        },
+    ):
+      with self.assertRaises(ValueError, msg=f"overrides={overrides}"):
+        runner.construct_test_cmd(_make_args(**overrides), valid_id)
+
   @mock.patch("runner.http.client.HTTPSConnection")
   @mock.patch("runner.time.time", return_value=2000.0)
   def test_run_docker_container_ignores_stale_twister_json(

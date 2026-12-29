@@ -7,7 +7,9 @@ syntax = "proto3";
 package recipes.chromeos.test_dagwood_firmware;
 
 message TestDagwoodFirmwareProperties {
-  // Target platforms (e.g. "realtek/rts5912", "npcx9/npcx9m7f", "ite/it81202").
+  // Target Dagwood platform. When provided, runner.py restricts this to a
+  // single supported target: "realtek/rts5912", "npcx9/npcx9m7f", or
+  // "it8xxx2/it82002aw" (defaults to "realtek/rts5912").
   repeated string platform = 1;
 
   // Optional test directories to search relative to src/platform/ec. If both
@@ -17,7 +19,8 @@ message TestDagwoodFirmwareProperties {
   // Specific test scenarios to run (e.g. "aic.i2c").
   repeated string test_scenario = 3;
 
-  // Extra arguments to pass to ./dagwood (e.g. ["--sram"]).
+  // Allowlisted extra arguments to pass to ./dagwood (e.g. ["--sram"]).
+  // See runner README.md for the permitted flags.
   repeated string extra_args = 4;
 
   // Skip updating git repositories (--update) on container startup.
