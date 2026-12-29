@@ -8,7 +8,6 @@ This recipe is not deprecated. All branched firmware builds should use this
 recipe.
 """
 
-import datetime
 import re
 from collections import defaultdict
 from contextlib import contextmanager, nullcontext
@@ -26,7 +25,6 @@ from PB.recipe_engine import result as result_pb2
 from PB.recipes.chromeos.build_legacy_fw import BuildLegacyFwProperties
 from recipe_engine import post_process
 from recipe_engine import recipe_api
-from RECIPE_MODULES.chromeos.gerrit.api import Label
 
 DEPS = [
     'recipe_engine/bcid_reporter',
@@ -55,7 +53,6 @@ DEPS = [
     'firmware_config',
     'firmware_pointers',
     'gcloud',
-    'gerrit',
     'git',
     'metadata_json',
     'mutable_output',
@@ -101,16 +98,6 @@ _CHROMITE_URL = '{}/{}'.format(_CHROMITE_HOST, _CHROMITE_PROJECT)
 # new out path.
 _BUILD_VERSION_BUILD_DIR_MOVED = 15613
 _BUILD_VERSION_TMP_DIR_MOVED = 15457
-
-# Retries Gerrit CL upload on transient network failures (b/572872408),
-# matching git.push()'s default retry count and backoff.
-_GERRIT_UPLOAD_RETRIES = 2
-_GERRIT_UPLOAD_RETRY_DELAY_SECONDS = 2
-
-# Retries `git cl land` on transient Gerrit/network failures (b/572872408),
-# matching git_txn and cros_release.
-_GERRIT_SUBMIT_RETRIES = 3
-
 
 class NoFilesToUploadFailure(recipe_api.StepFailure):
   """Error class for when there are no files to upload as a FirmwareArchive."""
@@ -297,34 +284,12 @@ class FirmwareBuilder():
                   'src/third_party/chromiumos-overlay\n'),
           ).stdout.strip().splitlines()
         for project in self.m.repo.project_infos(projects=uprev_projects):
-          project_path = self.m.src_state.workspace_path / project.path
           with self.m.step.nest(f'push {project.path}'), self.m.context(
-              cwd=project_path):
+              cwd=self.m.src_state.workspace_path / project.path):
             ref = f'refs/heads/{project.branch_name}'
             self.m.git.fetch(project.remote, [ref])
             self.m.git.rebase(branch='FETCH_HEAD')
-            # Set upstream so `git cl` resolves the target branch and Gerrit
-            # host (see crbug/1288910).
-            self.m.git.set_upstream(project.remote, project.branch_name)
-            change = self.m.time.exponential_retry(
-                retries=_GERRIT_UPLOAD_RETRIES,
-                delay=datetime.timedelta(
-                    seconds=_GERRIT_UPLOAD_RETRY_DELAY_SECONDS),
-            )(self.m.gerrit.create_change)(
-                project.name,
-                ref=ref,
-                project_path=project_path,
-            )
-            vote_by_label = {
-                Label.BOT_COMMIT: 1,
-                Label.VERIFIED: 1,
-            }
-            self.m.gerrit.set_change_labels_remote(change, vote_by_label)
-            self.m.gerrit.submit_change(
-                change,
-                retries=_GERRIT_SUBMIT_RETRIES,
-                project_path=project_path,
-            )
+            self.m.git.push(project.remote, f'HEAD:{ref}')
 
   def _ensure_chromite_main(self):
     if self._tot_chromite:
