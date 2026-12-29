@@ -13,6 +13,7 @@ to ResultSink / ResultDB.
 
 import argparse
 import base64
+import collections
 from datetime import datetime
 from datetime import timezone
 import html
@@ -68,6 +69,9 @@ PRIMARY_TWISTER_JSON_PATHS = (
     "/workspace/src/platform/ec/twister-out/twister.json",
     "/workspace/twister-out/twister.json",
 )
+FLASH_REQUIRED_TAG = "flash_required"
+FLASH_TWISTER_OUTDIR = "/workspace/src/platform/ec/twister-out-flash"
+FLASH_TWISTER_JSON = f"{FLASH_TWISTER_OUTDIR}/twister.json"
 SRAM_FLAGS = frozenset({"-r", "--sram"})
 _ALLOWED_BOOL_FLAGS = frozenset({
     "-r",
@@ -291,16 +295,22 @@ def _validate_extra_arg_value(flag, value):
   raise ValueError(f"Unsupported extra_args flag: {flag!r}")
 
 
-def _validate_extra_args(extra_args):
+def _inspect_extra_args(extra_args):
   """Validates extra_args against a strict allowlist.
 
   Rejects '--', '+'-prefixed argfiles, combined short-flag clusters (e.g.
   '-rb'), abbreviated long options (e.g. '--sra'), positional tokens,
   SNIPPET=... combined with -r/--sram, and any flag outside the allowlist.
+
+  Returns:
+    (run_flash_pass, validated_tokens, non_sram_tokens).
   """
   has_sram = False
+  has_tag = False
+  excludes_flash_required = False
   has_snippet = False
   validated = []
+  non_sram = []
   tokens = list(extra_args)
   idx = 0
 
@@ -312,9 +322,11 @@ def _validate_extra_args(extra_args):
       raise ValueError(f"Disallowed extra_args token: {arg!r}")
 
     if arg in _ALLOWED_BOOL_FLAGS:
+      validated.append(arg)
       if arg in SRAM_FLAGS:
         has_sram = True
-      validated.append(arg)
+      else:
+        non_sram.append(arg)
       idx += 1
       continue
 
@@ -325,9 +337,14 @@ def _validate_extra_args(extra_args):
                                           flag != "-x"):
         raise ValueError(f"Disallowed extra_args token: {arg!r}")
       _validate_extra_arg_value(flag, value)
-      if flag in _EXTRA_DEF_FLAGS and value.startswith("SNIPPET="):
+      if flag in _TAG_VALUE_FLAGS:
+        has_tag = True
+      elif flag in _EXCLUDE_TAG_VALUE_FLAGS and value == FLASH_REQUIRED_TAG:
+        excludes_flash_required = True
+      elif flag in _EXTRA_DEF_FLAGS and value.startswith("SNIPPET="):
         has_snippet = True
       validated.append(arg)
+      non_sram.append(arg)
       idx += 1
       continue
 
@@ -336,9 +353,14 @@ def _validate_extra_args(extra_args):
         raise ValueError(f"Missing value for {arg!r} in extra_args")
       value = tokens[idx + 1]
       _validate_extra_arg_value(arg, value)
-      if arg in _EXTRA_DEF_FLAGS and value.startswith("SNIPPET="):
+      if arg in _TAG_VALUE_FLAGS:
+        has_tag = True
+      elif arg in _EXCLUDE_TAG_VALUE_FLAGS and value == FLASH_REQUIRED_TAG:
+        excludes_flash_required = True
+      elif arg in _EXTRA_DEF_FLAGS and value.startswith("SNIPPET="):
         has_snippet = True
       validated.extend([arg, value])
+      non_sram.extend([arg, value])
       idx += 2
       continue
 
@@ -348,7 +370,9 @@ def _validate_extra_args(extra_args):
     raise ValueError(
         "SNIPPET=... cannot be combined with -r/--sram in extra_args")
 
-  return validated
+  # Respect caller-supplied tag filters and explicit -e flash_required opt-outs.
+  run_flash_pass = has_sram and not has_tag and not excludes_flash_required
+  return run_flash_pass, validated, non_sram
 
 
 def _validate_flag_value(name, value, pattern, forbid_parent=False):
@@ -359,7 +383,7 @@ def _validate_flag_value(name, value, pattern, forbid_parent=False):
     raise ValueError(f"Invalid {name} value containing '..': {value!r}")
 
 
-def _build_dagwood_cmd(args, board_id, extra_args):
+def _build_dagwood_base_cmd(args, board_id):
   _validate_flag_value("board_id", board_id, _BOARD_ID_RE)
   cmd_parts = ["./dagwood", "--board-id", board_id]
   platforms = list(args.platform) if args.platform else ["realtek/rts5912"]
@@ -376,17 +400,23 @@ def _build_dagwood_cmd(args, board_id, extra_args):
   for sc in args.test_scenario:
     _validate_flag_value("test_scenario", sc, _TEST_SCENARIO_RE)
     cmd_parts.extend(["-s", sc])
-  for extra in extra_args:
-    cmd_parts.append(extra)
-  return shlex.join(cmd_parts)
+  return cmd_parts
 
 
-def construct_test_cmd(args, board_id, repo_revisions=None):
-  # Build the dagwood helper script command line.
-  validated_extra = _validate_extra_args(args.extra_args)
-  dagwood_cmd = _build_dagwood_cmd(args, board_id, validated_extra)
+def _construct_test_cmd_with_plan(args, board_id, repo_revisions=None):
+  """Builds the container shell command and returns (shell_cmd, run_flash)."""
+  run_flash_pass, validated_extra, non_sram_extra = _inspect_extra_args(
+      args.extra_args)
+  base_cmd = _build_dagwood_base_cmd(args, board_id)
+  primary_extra = list(validated_extra)
+  if run_flash_pass:
+    primary_extra.extend(["-e", FLASH_REQUIRED_TAG])
+  primary_cmd = shlex.join(base_cmd + primary_extra)
 
-  steps = [f"rm -f {' '.join(PRIMARY_TWISTER_JSON_PATHS)}"]
+  rm_targets = list(PRIMARY_TWISTER_JSON_PATHS)
+  if run_flash_pass:
+    rm_targets.append(FLASH_TWISTER_JSON)
+  steps = [f"rm -f {' '.join(rm_targets)}"]
   if repo_revisions and not args.skip_update:
     sync_cmds = []
     for repo_dir, rev in sorted(repo_revisions.items()):
@@ -409,9 +439,30 @@ def construct_test_cmd(args, board_id, repo_revisions=None):
                  f"--board-id {shlex.quote(board_id)}")
 
   # dagwood helper script must be run from the EC directory.
-  steps.append(f"cd /workspace/src/platform/ec && {dagwood_cmd}")
+  if run_flash_pass:
+    flash_extra = non_sram_extra + [
+        "-t", FLASH_REQUIRED_TAG, "-O", FLASH_TWISTER_OUTDIR
+    ]
+    flash_cmd = shlex.join(base_cmd + flash_extra)
+    # Run the flash_required pass even when the SRAM pass exits non-zero so
+    # unrelated SRAM failures do not hide flash-only tests, then propagate the
+    # first non-zero exit code.
+    steps.append(
+        f"cd /workspace/src/platform/ec && "
+        f"({primary_cmd}; sram_rc=$?; "
+        f"{flash_cmd}; flash_rc=$?; "
+        f"if [ $sram_rc -ne 0 ]; then exit $sram_rc; fi; exit $flash_rc)")
+  else:
+    steps.append(f"cd /workspace/src/platform/ec && {primary_cmd}")
 
-  return " && ".join(steps)
+  return " && ".join(steps), run_flash_pass
+
+
+def construct_test_cmd(args, board_id, repo_revisions=None):
+  """Builds the container shell command for running Dagwood tests."""
+  shell_cmd, _ = _construct_test_cmd_with_plan(args, board_id,
+                                               repo_revisions=repo_revisions)
+  return shell_cmd
 
 
 def _extract_twister_json(conn, cid, paths, run_start_ts,
@@ -518,6 +569,69 @@ def _parse_twister_payload(raw_bytes):
   return data
 
 
+def _try_parse_twister_payload(raw_bytes, label):
+  """Parses raw_bytes via _parse_twister_payload, returning None on error."""
+  if not raw_bytes:
+    return None
+  try:
+    return _parse_twister_payload(raw_bytes)
+  except ValueError as e:
+    print(f"[!] Error parsing {label} twister JSON: {e}", file=sys.stderr)
+    return None
+
+
+def merge_twister_results(primary_bytes, flash_bytes):
+  """Merges executed flash-pass suites into the primary twister.json payload."""
+  primary = _try_parse_twister_payload(primary_bytes, "primary")
+  flash = _try_parse_twister_payload(flash_bytes, "flash")
+  if flash is None:
+    return primary_bytes if primary is not None else None
+  if primary is None:
+    return flash_bytes
+
+  flash_by_key = collections.defaultdict(collections.deque)
+  unkeyed_flash = []
+  for suite in flash.get("testsuites", []):
+    if (suite.get("status") or "").lower() == "filtered":
+      continue
+    name = suite.get("name")
+    platform = suite.get("platform")
+    if name is None or platform is None:
+      unkeyed_flash.append(suite)
+    else:
+      flash_by_key[(name, platform, suite.get("toolchain"))].append(suite)
+
+  if not flash_by_key and not unkeyed_flash:
+    return primary_bytes
+
+  merged = []
+  for suite in primary.get("testsuites", []):
+    name = suite.get("name")
+    platform = suite.get("platform")
+    key = (name, platform, suite.get("toolchain"))
+    primary_status = (suite.get("status") or "").lower()
+    if name is not None and platform is not None and key in flash_by_key:
+      queue = flash_by_key[key]
+      if primary_status == "filtered":
+        merged.append(queue.popleft())
+      elif (primary_status == "skipped" and
+            (queue[0].get("status") or "").lower() == "skipped"):
+        # Twister marks quarantined suites "skipped" in both passes; keep one.
+        queue.popleft()
+        merged.append(suite)
+      else:
+        merged.append(suite)
+      if not queue:
+        del flash_by_key[key]
+    else:
+      merged.append(suite)
+  for queue in flash_by_key.values():
+    merged.extend(queue)
+  merged.extend(unkeyed_flash)
+  primary["testsuites"] = merged
+  return json.dumps(primary).encode("utf-8")
+
+
 def run_docker_container(args, ctx, board_id, repo_revisions=None):
   conn = http.client.HTTPSConnection(args.host, args.port, context=ctx)
 
@@ -537,7 +651,8 @@ def run_docker_container(args, ctx, board_id, repo_revisions=None):
       "/run/udev:/run/udev:ro",
   ]
 
-  shell_cmd = construct_test_cmd(args, board_id, repo_revisions=repo_revisions)
+  shell_cmd, run_flash_pass = _construct_test_cmd_with_plan(
+      args, board_id, repo_revisions=repo_revisions)
   container_cmd = ["bash", "-c", shell_cmd]
 
   payload = {
@@ -610,6 +725,14 @@ def run_docker_container(args, ctx, board_id, repo_revisions=None):
         PRIMARY_TWISTER_JSON_PATHS,
         run_start_ts,
     )
+    if run_flash_pass:
+      flash_twister_bytes = _extract_twister_json(
+          conn,
+          cid,
+          [FLASH_TWISTER_JSON],
+          run_start_ts,
+      )
+      twister_bytes = merge_twister_results(twister_bytes, flash_twister_bytes)
 
   finally:
     print(f"[*] Cleaning up container {cid[:12]}...")

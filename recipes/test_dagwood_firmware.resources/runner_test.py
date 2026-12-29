@@ -124,6 +124,7 @@ class RunnerTest(unittest.TestCase):
                   }).encode("utf-8")),
         make_resp(404, b""),
         make_resp(404, b""),
+        make_resp(404, b""),
         make_resp(204, b""),
     ]
 
@@ -446,36 +447,99 @@ class RunnerTest(unittest.TestCase):
     self.assertTrue(
         cmd.startswith(
             "rm -f /workspace/src/platform/ec/twister-out/twister.json "
-            "/workspace/twister-out/twister.json && "))
+            "/workspace/twister-out/twister.json "
+            "/workspace/src/platform/ec/twister-out-flash/twister.json && "))
 
-  def test_construct_test_cmd_allows_expected_flags_and_iterator(self):
-    cmd = runner.construct_test_cmd(
-        _make_args(
-            extra_args=iter([
-                "-r",
-                "-b",
-                "-v",
-                "-n",
-                "-c",
-                "--no-shadow",
-                "--no-upload-cros-rdb",
-                "--retry-failed",
-                "1",
-                "-e",
-                "slow",
-                "--extra-args",
-                "CONFIG_BAR=y",
-                "-t",
-                "uart",
-                "--tag=spi",
-            ])),
+  def test_construct_test_cmd_adds_flash_pass_only_for_sram(self):
+    sram_cmd = runner.construct_test_cmd(
+        _make_args(extra_args=["--sram", "-x=CONFIG_FOO=1"]),
         "36353831343251190031004D",
     )
     self.assertIn(
         "./dagwood --board-id 36353831343251190031004D "
-        "-p it8xxx2/it82002aw -r -b -v -n -c --no-shadow --no-upload-cros-rdb "
-        "--retry-failed 1 -e slow --extra-args CONFIG_BAR=y -t uart --tag=spi",
-        cmd,
+        "-p it8xxx2/it82002aw --sram -x=CONFIG_FOO=1 -e flash_required; "
+        "sram_rc=$?; "
+        "./dagwood --board-id 36353831343251190031004D "
+        "-p it8xxx2/it82002aw -x=CONFIG_FOO=1 -t flash_required "
+        "-O /workspace/src/platform/ec/twister-out-flash; flash_rc=$?; "
+        "if [ $sram_rc -ne 0 ]; then exit $sram_rc; fi; exit $flash_rc)",
+        sram_cmd,
+    )
+
+    short_cmd = runner.construct_test_cmd(
+        _make_args(extra_args=[
+            "-r",
+            "-b",
+            "-v",
+            "-n",
+            "-c",
+            "--no-shadow",
+            "--no-upload-cros-rdb",
+            "--retry-failed",
+            "1",
+            "-e",
+            "slow",
+            "--extra-args",
+            "CONFIG_BAR=y",
+        ]),
+        "36353831343251190031004D",
+    )
+    self.assertIn(
+        "-p it8xxx2/it82002aw -b -v -n -c --no-shadow --no-upload-cros-rdb "
+        "--retry-failed 1 -e slow --extra-args CONFIG_BAR=y -t flash_required "
+        "-O /workspace/src/platform/ec/twister-out-flash",
+        short_cmd,
+    )
+
+    bare_short_cmd = runner.construct_test_cmd(
+        _make_args(extra_args=["-r"]),
+        "36353831343251190031004D",
+    )
+    self.assertIn("-r -e flash_required;", bare_short_cmd)
+    self.assertIn("-t flash_required", bare_short_cmd)
+
+    flash_cmd = runner.construct_test_cmd(
+        _make_args(extra_args=[]),
+        "36353831343251190031004D",
+    )
+    self.assertNotIn("flash_required", flash_cmd)
+    self.assertNotIn("twister-out-flash", flash_cmd)
+
+    for tag_args in (
+        ["--sram", "-t", "uart"],
+        ["--sram", "--tag", "uart"],
+        ["--sram", "--tag=uart"],
+        ["-r", "-t", "uart"],
+        ["-r", "--tag=uart"],
+        ["--sram", "-e", "flash_required"],
+        ["--sram", "--exclude-tag", "flash_required"],
+        ["--sram", "--exclude-tag=flash_required"],
+    ):
+      tagged_cmd = runner.construct_test_cmd(
+          _make_args(extra_args=tag_args),
+          "36353831343251190031004D",
+      )
+      self.assertNotIn("twister-out-flash", tagged_cmd, msg=f"args={tag_args}")
+
+    # Single-use iterators are validated and consumed once across both passes.
+    iter_cmd = runner.construct_test_cmd(
+        _make_args(
+            platform=iter(["npcx9/npcx9m7f"]),
+            test_path=iter(["zephyr/test/ec-aic"]),
+            test_scenario=iter(["aic.reset"]),
+            extra_args=iter(["--sram", "-x=CONFIG_FOO=1"]),
+        ),
+        "36353831343251190031004D",
+    )
+    self.assertIn(
+        "-p npcx9/npcx9m7f -T zephyr/test/ec-aic -s aic.reset "
+        "--sram -x=CONFIG_FOO=1 -e flash_required;",
+        iter_cmd,
+    )
+    self.assertIn(
+        "-p npcx9/npcx9m7f -T zephyr/test/ec-aic -s aic.reset "
+        "-x=CONFIG_FOO=1 -t flash_required",
+        iter_cmd,
     )
 
   def test_construct_test_cmd_quotes_shell_metacharacters(self):
@@ -486,7 +550,7 @@ class RunnerTest(unittest.TestCase):
         ),
         "36353831343251190031004D",
     )
-    self.assertEqual(cmd.count("'aic.fan[25]'"), 1)
+    self.assertEqual(cmd.count("'aic.fan[25]'"), 2)
 
     snippet_cmd = runner.construct_test_cmd(
         _make_args(extra_args=["-x=SNIPPET=a;b"]),
@@ -591,6 +655,180 @@ class RunnerTest(unittest.TestCase):
     ):
       with self.assertRaises(ValueError, msg=f"overrides={overrides}"):
         runner.construct_test_cmd(_make_args(**overrides), valid_id)
+
+  def test_merge_twister_results_replaces_filtered_and_appends_new(self):
+    primary = json.dumps({
+        "testsuites": [
+            {
+                "name":
+                    "aic.i2c",
+                "platform":
+                    "realtek/rts5912",
+                "status":
+                    "passed",
+                "testcases": [{
+                    "identifier": "aic.i2c.basic",
+                    "status": "passed",
+                }],
+            },
+            {
+                "name":
+                    "aic.reset",
+                "platform":
+                    "realtek/rts5912",
+                "status":
+                    "filtered",
+                "testcases": [{
+                    "identifier": "aic.reset",
+                    "status": "filtered",
+                }],
+            },
+        ]
+    }).encode("utf-8")
+    flash = json.dumps({
+        "testsuites": [
+            {
+                "name": "aic.i2c",
+                "platform": "realtek/rts5912",
+                "status": "filtered",
+                "testcases": [],
+            },
+            {
+                "name":
+                    "aic.reset",
+                "platform":
+                    "realtek/rts5912",
+                "status":
+                    "passed",
+                "testcases": [{
+                    "identifier": "aic.reset.test_reset_from_active",
+                    "status": "passed",
+                }],
+            },
+            {
+                "name":
+                    "aic.extra",
+                "platform":
+                    "realtek/rts5912",
+                "status":
+                    "passed",
+                "testcases": [{
+                    "identifier": "aic.extra.case",
+                    "status": "passed",
+                }],
+            },
+        ]
+    }).encode("utf-8")
+
+    merged = json.loads(
+        runner.merge_twister_results(primary, flash).decode("utf-8"))
+    by_name = {s["name"]: s for s in merged["testsuites"]}
+    self.assertEqual(by_name["aic.i2c"]["status"], "passed")
+    self.assertEqual(by_name["aic.reset"]["status"], "passed")
+    self.assertEqual(
+        by_name["aic.reset"]["testcases"][0]["identifier"],
+        "aic.reset.test_reset_from_active",
+    )
+    self.assertEqual(by_name["aic.extra"]["status"], "passed")
+    self.assertEqual(runner.merge_twister_results(None, flash), flash)
+    self.assertEqual(runner.merge_twister_results(primary, None), primary)
+    self.assertEqual(
+        runner.merge_twister_results(primary, b"not-json"), primary)
+    self.assertEqual(runner.merge_twister_results(b"not-json", flash), flash)
+    for bad in (
+        b"null",
+        b"[]",
+        b"[" * 2000,
+        b'{"testsuites": null}',
+        b'{"testsuites": ["bad"]}',
+        b'{"testsuites": [{"name": null, "platform": "p"}]}',
+        b'{"testsuites": [{"name": "n", "platform": null}]}',
+        b'{"testsuites": [{"name": ["unhashable"], "platform": "p"}]}',
+        b'{"testsuites": [{"name": "n", "platform": {}}]}',
+        b'{"testsuites": [{"name": "n", "platform": "p", "testcases": null}]}',
+        b'{"testsuites": [{"name": "n", "platform": "p", "testcases": ["x"]}]}',
+        b'{"testsuites": [{"name": "n", "platform": "p", "testcases": [{"identifier": null}]}]}',
+    ):
+      self.assertEqual(
+          runner.merge_twister_results(primary, bad), primary, msg=f"bad={bad}")
+      self.assertEqual(
+          runner.merge_twister_results(bad, flash), flash, msg=f"bad={bad}")
+      self.assertIsNone(runner.merge_twister_results(bad, None))
+      self.assertIsNone(runner.merge_twister_results(None, bad))
+      self.assertIsNone(runner.merge_twister_results(bad, b"not-json"))
+
+  def test_merge_twister_results_deduplicates_skipped_and_keeps_conflicts(self):
+    primary = json.dumps({
+        "testsuites": [
+            {
+                "name": "aic.reset",
+                "platform": "realtek/rts5912",
+                "status": "failed",
+                "testcases": [],
+            },
+            {
+                "name": "aic.quarantined",
+                "platform": "realtek/rts5912",
+                "status": "skipped",
+                "reason": "Quarantine: flaky",
+                "testcases": [],
+            },
+        ]
+    }).encode("utf-8")
+    flash = json.dumps({
+        "testsuites": [
+            {
+                "name": "aic.reset",
+                "platform": "realtek/rts5912",
+                "status": "passed",
+                "testcases": [],
+            },
+            {
+                "name": "aic.quarantined",
+                "platform": "realtek/rts5912",
+                "status": "skipped",
+                "reason": "Quarantine: flaky",
+                "testcases": [],
+            },
+        ]
+    }).encode("utf-8")
+    merged = json.loads(
+        runner.merge_twister_results(primary, flash).decode("utf-8"))
+    self.assertEqual(
+        [(s["name"], s["status"]) for s in merged["testsuites"]],
+        [
+            ("aic.reset", "failed"),
+            ("aic.quarantined", "skipped"),
+            ("aic.reset", "passed"),
+        ],
+    )
+
+    # Duplicate flash suites and unkeyed suites are preserved, not overwritten.
+    dup_flash = json.dumps({
+        "testsuites": [
+            {
+                "name": "aic.reset",
+                "platform": "realtek/rts5912",
+                "status": "failed",
+            },
+            {
+                "name": "aic.reset",
+                "platform": "realtek/rts5912",
+                "status": "passed",
+            },
+            {
+                "status": "passed"
+            },
+            {
+                "status": "failed"
+            },
+        ]
+    }).encode("utf-8")
+    empty_primary = json.dumps({"testsuites": []}).encode("utf-8")
+    dup_merged = json.loads(
+        runner.merge_twister_results(empty_primary, dup_flash).decode("utf-8"))
+    self.assertEqual([s["status"] for s in dup_merged["testsuites"]],
+                     ["failed", "passed", "passed", "failed"])
 
   def test_report_results_handles_invalid_schema_and_null_fields(self):
     zero = {"passed": 0, "failed": 0, "skipped": 0, "total": 0}
@@ -736,6 +974,115 @@ class RunnerTest(unittest.TestCase):
           runner._extract_twister_json(conn, "cid", ["/p5"],
                                        run_start_ts=2000.0))
 
+  def test_construct_test_cmd_exit_code_propagation(self):
+    cmd = runner.construct_test_cmd(
+        _make_args(skip_dagwood_firmware_update=True),
+        "36353831343251190031004D",
+    )
+    tail = cmd.split("flash_rc=$?; ", 1)[1].rstrip(")")
+    for sram_rc, flash_rc, expected in (
+        (0, 0, 0),
+        (2, 0, 2),
+        (0, 3, 3),
+        (2, 3, 2),
+    ):
+      proc = subprocess.run(
+          ["bash", "-c", f"sram_rc={sram_rc}; flash_rc={flash_rc}; {tail}"],
+          check=False,
+      )
+      self.assertEqual(proc.returncode, expected)
+
+  @mock.patch("runner.http.client.HTTPSConnection")
+  @mock.patch("runner.time.time", return_value=2000.0)
+  def test_run_docker_container_merges_fresh_and_ignores_stale_flash(
+      self, _mock_time, mock_https_cls):
+
+    def make_tar(mtime, payload):
+      buf = io.BytesIO()
+      with tarfile.open(fileobj=buf, mode="w") as tf:
+        info = tarfile.TarInfo(name="twister.json")
+        info.size = len(payload)
+        info.mtime = mtime
+        tf.addfile(info, io.BytesIO(payload))
+      return buf.getvalue()
+
+    def make_resp(status=200, body=b""):
+      resp = mock.MagicMock()
+      resp.status = status
+      stream = io.BytesIO(body)
+      resp.read.side_effect = stream.read
+      return resp
+
+    primary_payload = json.dumps({
+        "testsuites": [{
+            "name": "aic.reset",
+            "platform": "realtek/rts5912",
+            "status": "filtered",
+            "testcases": [],
+        }]
+    }).encode("utf-8")
+    flash_payload = json.dumps({
+        "testsuites": [{
+            "name": "aic.reset",
+            "platform": "realtek/rts5912",
+            "status": "passed",
+            "testcases": [],
+        }]
+    }).encode("utf-8")
+
+    conn = mock.MagicMock()
+    mock_https_cls.return_value = conn
+    conn.getresponse.side_effect = [
+        make_resp(200, b'{"Id": "abcdef1234567890"}'),
+        make_resp(204),
+        make_resp(200),
+        make_resp(200, b'{"StatusCode": 0}'),
+        make_resp(200, make_tar(2005, primary_payload)),
+        make_resp(200, make_tar(2006, flash_payload)),
+        make_resp(204),
+    ]
+    _, rc, merged_bytes = runner.run_docker_container(
+        _make_args(extra_args=["--sram"]), mock.Mock(),
+        "36353831343251190032001A")
+    self.assertEqual(rc, 0)
+    self.assertEqual(
+        json.loads(merged_bytes.decode("utf-8"))["testsuites"][0]["status"],
+        "passed",
+    )
+
+    # Stale flash archive is ignored, preserving primary results.
+    conn.getresponse.side_effect = [
+        make_resp(200, b'{"Id": "abcdef1234567890"}'),
+        make_resp(204),
+        make_resp(200),
+        make_resp(200, b'{"StatusCode": 0}'),
+        make_resp(200, make_tar(2005, primary_payload)),
+        make_resp(200, make_tar(1000, flash_payload)),
+        make_resp(204),
+    ]
+    _, rc, stale_bytes = runner.run_docker_container(
+        _make_args(extra_args=["--sram"]), mock.Mock(),
+        "36353831343251190032001A")
+    self.assertEqual(rc, 0)
+    self.assertEqual(stale_bytes, primary_payload)
+
+    # Non-SRAM runs skip the flash archive GET.
+    conn.request.reset_mock()
+    conn.getresponse.side_effect = [
+        make_resp(200, b'{"Id": "abcdef1234567890"}'),
+        make_resp(204),
+        make_resp(200),
+        make_resp(200, b'{"StatusCode": 0}'),
+        make_resp(200, make_tar(2005, primary_payload)),
+        make_resp(204),
+    ]
+    _, rc, non_sram_bytes = runner.run_docker_container(
+        _make_args(extra_args=[]), mock.Mock(), "36353831343251190032001A")
+    self.assertEqual(rc, 0)
+    self.assertEqual(non_sram_bytes, primary_payload)
+    requested_paths = [c.args[1] for c in conn.request.call_args_list]
+    self.assertFalse(any("twister-out-flash" in p for p in requested_paths))
+
   @mock.patch("runner.http.client.HTTPSConnection")
   @mock.patch("runner.time.time", return_value=2000.0)
   def test_run_docker_container_ignores_stale_twister_json(
@@ -772,6 +1119,7 @@ class RunnerTest(unittest.TestCase):
                       "StatusCode": 1
                   }).encode("utf-8")),
         make_resp(200, stale_tar),
+        make_resp(404, b""),
         make_resp(404, b""),
         make_resp(204, b""),
     ]
@@ -884,7 +1232,8 @@ class RunnerTest(unittest.TestCase):
           repo_revisions={repo_dir: rev},
       )
       prefix = ("rm -f /workspace/src/platform/ec/twister-out/twister.json "
-                "/workspace/twister-out/twister.json && ")
+                "/workspace/twister-out/twister.json "
+                "/workspace/src/platform/ec/twister-out-flash/twister.json && ")
       suffix = " && cd /workspace/src/platform/ec && "
       sync_step = cmd[len(prefix):cmd.index(suffix)]
 

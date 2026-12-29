@@ -99,8 +99,16 @@ Satlab host's Docker daemon (`192.168.231.1:2376`).
     cd /workspace/src/platform/dagwood && ./build_from_chroot.py -f --flasher dfu --board-id <24_HEX_SERIAL> && \
     cd /workspace/src/platform/ec && ./dagwood --board-id <24_HEX_SERIAL> -p <platform> [-T <test_path>...] [-s <test_scenario>...] [<extra_args>...]
     ```
-    `extra_args` is restricted to an explicit allowlist of flags (`-r`/`--sram`,
-    `-b`/`--build-only`, `-v`/`--verbose`, `-n`/`--no-clean`,
+    When `extra_args` includes `--sram` (or `-r`) without an explicit `-t` /
+    `--tag` filter or `-e flash_required` / `--exclude-tag=flash_required`
+    opt-out, `runner.py` passes `-e flash_required` to the primary SRAM pass,
+    runs a second pass without `--sram` using
+    `-t flash_required -O /workspace/src/platform/ec/twister-out-flash` (even
+    if the SRAM pass reported test failures), and merges its non-filtered suites
+    into the primary `twister.json` (replacing only `filtered` entries and
+    deduplicating `skipped` entries) so tests that must boot from flash still
+    execute nightly. `extra_args` is restricted to an explicit allowlist of
+    flags (`-r`/`--sram`, `-b`/`--build-only`, `-v`/`--verbose`, `-n`/`--no-clean`,
     `-c`/`--clobber-output`, `--no-shadow`, `--no-upload-cros-rdb`, `-t`/`--tag`,
     `-e`/`--exclude-tag`, `--retry-failed` up to 5, and `-x`/`--extra-args`
     limited to `CONFIG_*` and non-`sram-only` `SNIPPET` when `--sram` is not
@@ -112,7 +120,9 @@ Satlab host's Docker daemon (`192.168.231.1:2376`).
 4.  **Artifact Extraction & Cleanup**:
     Before deleting the container (`DELETE /containers/{id}?force=1`),
     `runner.py` fetches `/workspace/src/platform/ec/twister-out/twister.json`
-    via the Docker archive API (`GET /containers/{id}/archive`).
+    (and `/workspace/src/platform/ec/twister-out-flash/twister.json` when the
+    flash pass runs) via the Docker archive API
+    (`GET /containers/{id}/archive`).
 5.  **ResultDB Reporting**:
     `runner.py` parses `twister.json` and reports each Zephyr `ztest` testcase
     to `ResultSink` (`luci.resultsink.v1.Sink/ReportTestResults`):
@@ -138,7 +148,7 @@ Configured via `TestDagwoodFirmwareProperties` in
 | `platform` | `repeated string` | Target EC platform passed via `-p` to `./dagwood`. Restricted to a single supported Dagwood target matching `ALLOWED_PLATFORMS` (`"realtek/rts5912"`, `"npcx9/npcx9m7f"`, or `"it8xxx2/it82002aw"`). | `["realtek/rts5912"]` |
 | `test_path` | `repeated string` | Test directories relative to `src/platform/ec` passed via `-T` (e.g., `"zephyr/test/ec-aic"`). If both `test_path` and `test_scenario` are empty, all available tests for the platform are run. | `[]` |
 | `test_scenario` | `repeated string` | Specific Twister test scenarios/suites passed via `-s` (e.g., `"aic.i2c"`). | `[]` |
-| `extra_args` | `repeated string` | Allowlisted arguments forwarded to `./dagwood` (e.g., `"--sram"`, `"-b"`). See [Execution Flow](#architecture--execution-flow) for the full allowlist. | `[]` |
+| `extra_args` | `repeated string` | Allowlisted arguments forwarded to `./dagwood` (e.g., `"--sram"`, `"-b"`). Passing `--sram` or `-r` triggers a second `flash_required` pass unless `-t`/`--tag` or `-e flash_required` is set; see [Execution Flow](#architecture--execution-flow) for the full allowlist. | `[]` |
 | `skip_update` | `bool` | Skip updating git repositories (`--update`) on container startup. | `false` |
 | `skip_dagwood_firmware_update` | `bool` | Skip building and updating the Dagwood fixture firmware via USB DFU prior to running EC AIC tests. | `false` |
 | `builder_name` | `string` | Optional builder name override reported to ResultDB/Testhaus (used when `ec-dagwood-worker` is invoked by a nightly orchestrator). | current builder |

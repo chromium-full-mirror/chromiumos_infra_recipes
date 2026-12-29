@@ -20,7 +20,8 @@ message TestDagwoodFirmwareProperties {
   repeated string test_scenario = 3;
 
   // Allowlisted extra arguments to pass to ./dagwood (e.g. ["--sram"]).
-  // See runner README.md for the permitted flags.
+  // Including --sram or -r also runs a second flash_required pass unless
+  // -t/--tag or -e flash_required is set; see runner README.md for the list.
   repeated string extra_args = 4;
 
   // Skip updating git repositories (--update) on container startup.
