@@ -29,6 +29,7 @@ import sys
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -54,12 +55,19 @@ DEFAULT_MAX_DURATION_SECS = 540.0
 # tolerance for filesystem timestamp rounding) so a failed container setup
 # cannot re-upload stale results from the persistent workspace.
 STALE_TWISTER_MTIME_SKEW_SECS = 5
+MAX_TWISTER_ARCHIVE_BYTES = 64 * 1024 * 1024
+MAX_ERROR_RESPONSE_BYTES = 64 * 1024
+MAX_ARCHIVE_MEMBERS = 16
 MAX_RETRY_FAILED = 5
 ALLOWED_PLATFORMS = frozenset({
     "it8xxx2/it82002aw",
     "npcx9/npcx9m7f",
     "realtek/rts5912",
 })
+PRIMARY_TWISTER_JSON_PATHS = (
+    "/workspace/src/platform/ec/twister-out/twister.json",
+    "/workspace/twister-out/twister.json",
+)
 SRAM_FLAGS = frozenset({"-r", "--sram"})
 _ALLOWED_BOOL_FLAGS = frozenset({
     "-r",
@@ -378,10 +386,7 @@ def construct_test_cmd(args, board_id, repo_revisions=None):
   validated_extra = _validate_extra_args(args.extra_args)
   dagwood_cmd = _build_dagwood_cmd(args, board_id, validated_extra)
 
-  steps = [
-      "rm -f /workspace/src/platform/ec/twister-out/twister.json "
-      "/workspace/twister-out/twister.json"
-  ]
+  steps = [f"rm -f {' '.join(PRIMARY_TWISTER_JSON_PATHS)}"]
   if repo_revisions and not args.skip_update:
     sync_cmds = []
     for repo_dir, rev in sorted(repo_revisions.items()):
@@ -407,6 +412,110 @@ def construct_test_cmd(args, board_id, repo_revisions=None):
   steps.append(f"cd /workspace/src/platform/ec && {dagwood_cmd}")
 
   return " && ".join(steps)
+
+
+def _extract_twister_json(conn, cid, paths, run_start_ts,
+                          max_bytes=MAX_TWISTER_ARCHIVE_BYTES):
+  """Extracts the first fresh twister.json from the given container paths."""
+  for path in paths:
+    quoted_path = urllib.parse.quote(path, safe="/")
+    conn.request("GET", f"/containers/{cid}/archive?path={quoted_path}")
+    arch_resp = conn.getresponse()
+    if arch_resp.status != 200:
+      err_cap = min(max_bytes, MAX_ERROR_RESPONSE_BYTES)
+      if len(arch_resp.read(err_cap + 1)) > err_cap:
+        conn.close()
+      continue
+
+    raw = arch_resp.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+      print(
+          f"[!] Ignoring oversized twister.json archive from {path} "
+          f"(>{max_bytes} bytes)",
+          file=sys.stderr,
+      )
+      # Drop the unread tail so subsequent requests (e.g. DELETE) reconnect.
+      conn.close()
+      continue
+
+    try:
+      with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
+        for count, member in enumerate(tf, 1):
+          if count > MAX_ARCHIVE_MEMBERS:
+            print(
+                f"[!] Ignoring twister.json archive from {path} "
+                f"(>{MAX_ARCHIVE_MEMBERS} members)",
+                file=sys.stderr,
+            )
+            break
+          if (member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or
+              member.issparse() or member.size < 0 or member.size > max_bytes or
+              member.name not in ("twister.json", "./twister.json")):
+            continue
+          if not member.mtime >= run_start_ts - STALE_TWISTER_MTIME_SKEW_SECS:
+            print(
+                f"[!] Ignoring stale twister.json from {path} "
+                f"(mtime={member.mtime}, run_start={int(run_start_ts)})",
+                file=sys.stderr,
+            )
+            continue
+          extracted = tf.extractfile(member)
+          if extracted:
+            data = extracted.read(max_bytes + 1)
+            if len(data) > max_bytes:
+              print(
+                  f"[!] Ignoring oversized twister.json entry from {path} "
+                  f"(>{max_bytes} bytes)",
+                  file=sys.stderr,
+              )
+              continue
+            print(f"[*] Successfully extracted {path} "
+                  f"({len(data)} bytes) from container")
+            return data
+    except (tarfile.TarError, EOFError, OSError, ValueError) as e:
+      print(
+          f"[!] Ignoring corrupt twister.json archive from {path}: {e}",
+          file=sys.stderr,
+      )
+  return None
+
+
+def _parse_twister_payload(raw_bytes):
+  """Parses and validates a twister.json payload, or raises ValueError."""
+  try:
+    data = json.loads(raw_bytes.decode("utf-8"))
+  except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
+    raise ValueError(str(e)) from e
+
+  if not isinstance(data, dict):
+    raise ValueError("top-level twister JSON value must be an object")
+  suites = data.get("testsuites", [])
+  if not isinstance(suites, list):
+    raise ValueError("'testsuites' must be a list")
+  for suite in suites:
+    if not isinstance(suite, dict):
+      raise ValueError("each testsuite entry must be an object")
+    for field in ("name", "platform"):
+      if field in suite and not isinstance(suite[field], str):
+        raise ValueError(f"testsuite {field!r} must be a string")
+    for field in ("reason", "status", "toolchain"):
+      if field in suite and suite[field] is not None and not isinstance(
+          suite[field], str):
+        raise ValueError(f"testsuite {field!r} must be a string or null")
+    testcases = suite.get("testcases", [])
+    if not isinstance(testcases, list):
+      raise ValueError("testsuite 'testcases' must be a list")
+    for tc in testcases:
+      if not isinstance(tc, dict):
+        raise ValueError("each testcase entry must be an object")
+      for field in ("identifier", "name"):
+        if field in tc and not isinstance(tc[field], str):
+          raise ValueError(f"testcase {field!r} must be a string")
+      for field in ("reason", "log", "status"):
+        if field in tc and tc[field] is not None and not isinstance(
+            tc[field], str):
+          raise ValueError(f"testcase {field!r} must be a string or null")
+  return data
 
 
 def run_docker_container(args, ctx, board_id, repo_revisions=None):
@@ -495,35 +604,12 @@ def run_docker_container(args, ctx, board_id, repo_revisions=None):
     print(f"[*] Container finished with exit code {exit_code}")
 
     # Extract twister.json via archive API
-    for path in [
-        "/workspace/src/platform/ec/twister-out/twister.json",
-        "/workspace/twister-out/twister.json",
-    ]:
-      conn.request("GET", f"/containers/{cid}/archive?path={path}")
-      arch_resp = conn.getresponse()
-      if arch_resp.status != 200:
-        arch_resp.read()
-        continue
-
-      with tarfile.open(fileobj=io.BytesIO(arch_resp.read())) as tf:
-        for member in tf.getmembers():
-          if member.name.endswith("twister.json"):
-            if (member.mtime and
-                member.mtime < run_start_ts - STALE_TWISTER_MTIME_SKEW_SECS):
-              print(
-                  f"[!] Ignoring stale twister.json from {path} "
-                  f"(mtime={member.mtime}, run_start={int(run_start_ts)})",
-                  file=sys.stderr,
-              )
-              continue
-            extracted = tf.extractfile(member)
-            if extracted:
-              twister_bytes = extracted.read()
-              print(
-                  f"[*] Successfully extracted twister.json ({len(twister_bytes)} bytes) from container"
-              )
-      if twister_bytes is not None:
-        break
+    twister_bytes = _extract_twister_json(
+        conn,
+        cid,
+        PRIMARY_TWISTER_JSON_PATHS,
+        run_start_ts,
+    )
 
   finally:
     print(f"[*] Cleaning up container {cid[:12]}...")
@@ -641,7 +727,7 @@ def sanitize_duration(raw_dur, tc_name, start_dt=None, now_dt=None):
   """Clamps execution duration so start_time + duration stays valid in ResultDB."""
   try:
     dur = float(raw_dur)
-  except (ValueError, TypeError):
+  except (ValueError, TypeError, OverflowError):
     return 0.0
   if not math.isfinite(dur) or dur < 0.0:
     return 0.0
@@ -698,7 +784,7 @@ def report_results_to_resultdb(
   bot_id = os.environ.get("SWARMING_BOT_ID", "")
 
   try:
-    twister_data = json.loads(twister_bytes.decode("utf-8"))
+    twister_data = _parse_twister_payload(twister_bytes)
   # pylint: disable=broad-exception-caught
   except Exception as e:
     print(f"[!] Error parsing twister JSON: {e}", file=sys.stderr)
@@ -780,8 +866,8 @@ def report_results_to_resultdb(
       )
 
       # "reason" and "log" are only populated on test skips and failures.
-      reason = tc.get("reason", "")
-      log_text = tc.get("log", "")
+      reason = tc.get("reason") or ""
+      log_text = tc.get("log") or ""
       summary = build_summary_html(st, dur, reason, log_text)
 
       tags = [

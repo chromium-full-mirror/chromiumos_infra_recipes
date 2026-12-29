@@ -367,6 +367,10 @@ class RunnerTest(unittest.TestCase):
         0.0,
     )
     self.assertEqual(
+        runner.sanitize_duration(10**400, "overflow", start_dt, now_dt),
+        0.0,
+    )
+    self.assertEqual(
         runner.sanitize_duration("9999.0", "no_start", None, now_dt),
         runner.DEFAULT_MAX_DURATION_SECS,
     )
@@ -587,6 +591,150 @@ class RunnerTest(unittest.TestCase):
     ):
       with self.assertRaises(ValueError, msg=f"overrides={overrides}"):
         runner.construct_test_cmd(_make_args(**overrides), valid_id)
+
+  def test_report_results_handles_invalid_schema_and_null_fields(self):
+    zero = {"passed": 0, "failed": 0, "skipped": 0, "total": 0}
+    for bad in (
+        b'{"testsuites": null}',
+        b'{"testsuites": [{"platform": null}]}',
+        b'{"testsuites": [{"name": "a", "platform": "p", "status": {}}]}',
+        b'{"testsuites": [{"name": "a", "platform": "p", '
+        b'"testcases": [{"status": []}]}]}',
+    ):
+      self.assertEqual(runner.report_results_to_resultdb(bad), zero)
+
+    payload = json.dumps({
+        "testsuites": [{
+            "name":
+                "aic.reset",
+            "platform":
+                "realtek/rts5912",
+            "status":
+                "skipped",
+            "testcases": [{
+                "identifier": "aic.reset.case",
+                "status": "skipped",
+                "execution_time": 10**400,
+                "reason": None,
+                "log": None,
+            }],
+        }]
+    }).encode("utf-8")
+    with mock.patch.dict("os.environ", {}, clear=True):
+      stats = runner.report_results_to_resultdb(payload)
+    self.assertEqual(stats, {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 1,
+        "total": 1
+    })
+
+  def test_extract_twister_json_validates_archive_members(self):
+
+    def make_resp(status=200, body=b""):
+      resp = mock.MagicMock()
+      resp.status = status
+      stream = io.BytesIO(body)
+      resp.read.side_effect = stream.read
+      return resp
+
+    def make_tar(entries):
+      buf = io.BytesIO()
+      with tarfile.open(fileobj=buf, mode="w") as tf:
+        for info, payload in entries:
+          tf.addfile(info, io.BytesIO(payload) if payload is not None else None)
+      return buf.getvalue()
+
+    symlink = tarfile.TarInfo(name="twister.json")
+    symlink.type = tarfile.SYMTYPE
+    symlink.linkname = "/etc/passwd"
+    symlink.mtime = 2000
+
+    epoch = tarfile.TarInfo(name="twister.json")
+    epoch.size = 2
+    epoch.mtime = 0
+
+    wrong_name = tarfile.TarInfo(name="foo_twister.json")
+    wrong_name.size = 2
+    wrong_name.mtime = 2000
+
+    traversal_name = tarfile.TarInfo(name="foo/../twister.json")
+    traversal_name.size = 2
+    traversal_name.mtime = 2000
+
+    bad_tar = make_tar([(symlink, None), (epoch, b"{}"), (wrong_name, b"{}"),
+                        (traversal_name, b"{}")])
+    conn = mock.MagicMock()
+    conn.getresponse.side_effect = [
+        make_resp(200, bad_tar),
+        make_resp(200, b"not-a-tar"),
+    ]
+    # pylint: disable=protected-access
+    res = runner._extract_twister_json(
+        conn,
+        "cid",
+        ["/p 1", "/p2"],
+        run_start_ts=2000.0,
+    )
+    self.assertIsNone(res)
+    self.assertEqual(
+        conn.request.call_args_list[0].args,
+        ("GET", "/containers/cid/archive?path=/p%201"),
+    )
+    conn.close.assert_not_called()
+
+    conn.getresponse.side_effect = [
+        make_resp(200, b"x" * 20),
+        make_resp(500, b"e" * 20),
+    ]
+    # pylint: disable=protected-access
+    self.assertIsNone(
+        runner._extract_twister_json(conn, "cid", ["/p3", "/p3b"],
+                                     run_start_ts=2000.0, max_bytes=10))
+    self.assertEqual(conn.close.call_count, 2)
+
+    # Reject NaN mtime, sparse members, and excessive member count.
+    nan_info = tarfile.TarInfo(name="twister.json")
+    nan_info.size = 2
+    nan_info.mtime = float("nan")
+    sparse_info = tarfile.TarInfo(name="twister.json")
+    sparse_info.type = tarfile.GNUTYPE_SPARSE
+    sparse_info.size = 2
+    sparse_info.mtime = 2005
+    pax_sparse_info = tarfile.TarInfo(name="twister.json")
+    pax_sparse_info.sparse = [(0, 2)]
+    pax_sparse_info.size = 2
+    pax_sparse_info.mtime = 2005
+    fake_tf = mock.MagicMock()
+    fake_tf.__enter__.return_value = fake_tf
+    fake_tf.__iter__.return_value = iter(
+        [nan_info, sparse_info, pax_sparse_info])
+    conn.getresponse.side_effect = [make_resp(200, b"0" * 16)]
+    with mock.patch("runner.tarfile.open", return_value=fake_tf):
+      # pylint: disable=protected-access
+      self.assertIsNone(
+          runner._extract_twister_json(conn, "cid", ["/p4"],
+                                       run_start_ts=2000.0))
+
+    # Member after MAX_ARCHIVE_MEMBERS is ignored.
+    filler = [tarfile.TarInfo(name=f"x{i}") for i in range(20)]
+    valid_late = tarfile.TarInfo(name="twister.json")
+    valid_late.size = 2
+    valid_late.mtime = 2005
+    fake_tf.__iter__.return_value = iter(filler + [valid_late])
+    conn.getresponse.side_effect = [make_resp(200, b"0" * 16)]
+    with mock.patch("runner.tarfile.open", return_value=fake_tf):
+      # pylint: disable=protected-access
+      self.assertIsNone(
+          runner._extract_twister_json(conn, "cid", ["/p4b"],
+                                       run_start_ts=2000.0))
+
+    conn.getresponse.side_effect = [make_resp(200, b"0" * 16)]
+    with mock.patch("runner.tarfile.open", side_effect=ValueError("bad pax")):
+      # pylint: disable=protected-access
+      self.assertIsNone(
+          runner._extract_twister_json(conn, "cid", ["/p5"],
+                                       run_start_ts=2000.0))
 
   @mock.patch("runner.http.client.HTTPSConnection")
   @mock.patch("runner.time.time", return_value=2000.0)
