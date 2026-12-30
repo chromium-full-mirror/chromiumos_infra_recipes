@@ -2,6 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+"""Recipe for leasing a DUT for a requested duration."""
+
 from google.protobuf import json_format
 
 from PB.recipe_modules.chromeos.phosphorus.phosphorus import PhosphorusEnvProperties
@@ -109,6 +111,9 @@ def GenTests(api):
           PhosphorusEnvProperties(SWARMING_BOT_ID='crossk-dummy',
                                   SWARMING_TASK_ID='dummy-task-id',
                                   SKYLAB_DUT_ID='dummy-dut-id')),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'validate crosfleet tool version'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'outdated version of the crosfleet tool'),
       status='FAILURE',
   )

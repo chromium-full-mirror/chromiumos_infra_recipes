@@ -2,6 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+"""Recipe for piping test_runner and CTP results through result_flow."""
+
 from google.protobuf import json_format
 from google.protobuf import timestamp_pb2
 
@@ -9,6 +11,7 @@ from PB.recipes.chromeos.test_platform.result_flow import \
   ResultFlowProperties
 from PB.test_platform import result_flow
 from PB.test_platform.result_flow import ctp, test_runner
+from recipe_engine import post_process
 
 DEPS = [
     'recipe_engine/properties',
@@ -166,7 +169,9 @@ def GenTests(api):
       'ctp-result-flow-failed',
       api.properties(ResultFlowProperties(ctp_flow=_canned_ctp_config())),
       _run_ctp_flow_with_state(result_flow.common.FAILED),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure, 'build status'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'Pipeline failed with status: 2'),
       status='FAILURE',
   )
 
@@ -174,7 +179,9 @@ def GenTests(api):
       'ctp-result-flow-timed-out',
       api.properties(ResultFlowProperties(ctp_flow=_canned_ctp_config())),
       _run_ctp_flow_with_state(result_flow.common.TIMED_OUT),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure, 'build status'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'Pipeline failed with status: 3'),
       status='FAILURE',
   )
 
