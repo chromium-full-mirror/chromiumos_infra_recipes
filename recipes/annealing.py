@@ -638,7 +638,10 @@ def GenTests(api):
           'record new gerrit changes.NAME.read git footers', ''),
       api.git_footers.step_data(
           'fetch previous snapshot identifier.read git footers', ''),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'fetch previous snapshot identifier'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'missing Cr-Snapshot-Identifier footer'),
       status='FAILURE',
   )
 
@@ -957,8 +960,8 @@ def GenTests(api):
                      'src/private-overlay'),
       api.post_check(post_process.LogEquals, 'push uprevs', 'Passed Uprevs',
                      'src/overlay'),
-      # TODO (b/275363240): audit this test.
-      status='FAILURE')
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'Failed to uprev all changes'), status='FAILURE')
 
   yield api.test(
       'retry-unknown',
@@ -981,8 +984,8 @@ def GenTests(api):
                      'src/private-overlay'),
       api.post_check(post_process.LogEquals, 'push uprevs', 'Passed Uprevs',
                      'src/overlay'),
-      # TODO (b/275363240): audit this test.
-      status='FAILURE')
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'Failed to uprev all changes'), status='FAILURE')
 
   # CQ: manifest changes, but no gerrit change to go with it.
   yield api.test(

@@ -8,6 +8,7 @@ from typing import List, Optional
 
 from google.protobuf.json_format import MessageToDict
 
+from recipe_engine import post_process
 from recipe_engine.recipe_api import RecipeApi
 from recipe_engine.recipe_test_api import RecipeTestApi
 from recipe_engine.recipe_test_api import TestData
@@ -87,6 +88,12 @@ def GenTests(api: RecipeTestApi):
 
   yield test('with-input-artifacts', input_artifacts=[input_artifact])
 
-  # TODO (b/275363240): audit this test.
   yield test('builder-no-longer-exists', builder='no-such-builder',
-             status='FAILURE')
+             status='FAILURE') + api.post_check(
+                 post_process.StepTextEquals,
+                 'configure builder.cros_infra_config',
+                 'config not found, assuming deleted',
+             ) + api.post_check(
+                 post_process.SummaryMarkdownRE,
+                 'Missing configuration for no-such-builder',
+             )

@@ -249,7 +249,7 @@
   {
     "failure": {
       "failure": {},
-      "humanReason": "gitiles fetch requested with no fetch infomation supplied"
+      "humanReason": "gitiles fetch requested with no fetch information supplied"
     },
     "name": "$result"
   }

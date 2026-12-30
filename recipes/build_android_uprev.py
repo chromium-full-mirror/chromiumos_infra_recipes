@@ -189,7 +189,9 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
                                           retcode=1),
       api.post_check(post_process.DoesNotRun, 'build images'),
       api.post_check(post_process.MustRun, 'upload artifacts'),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure, 'install packages'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'SysrootService/InstallPackages'),
       status='FAILURE',
   )
 
@@ -216,9 +218,10 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
           retcode=1),
       api.post_check(post_process.MustRun, 'build images'),
       api.post_check(post_process.MustRun, 'upload artifacts'),
+      api.post_check(post_process.StepException, 'upload artifacts'),
+      api.post_check(post_process.SummaryMarkdownRE, 'ArtifactsService/Get'),
       uprev_props,
       api.android.set_mark_stable_success(),
-      # TODO (b/275363240): audit this test.
       status='INFRA_FAILURE',
   )
 
@@ -250,6 +253,9 @@ def GenTests(api: RecipeTestApi) -> Generator[TestData, None, None]:
           retcode=1),
       api.post_check(post_process.DoesNotRun, 'build images'),
       api.post_check(post_process.MustRun, 'upload artifacts'),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure, 'install packages'),
+      api.post_check(post_process.StepException, 'upload artifacts'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'SysrootService/InstallPackages'),
       status='FAILURE',
   )

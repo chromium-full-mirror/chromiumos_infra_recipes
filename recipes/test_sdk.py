@@ -116,11 +116,15 @@ def GenTests(api: RecipeTestApi):
       api.post_process(post_process.MustRun, 'run SDK package unit tests'),
   )
 
-  # TODO (b/275363240): audit this test.
   yield api.test(
       'builder-no-longer-exists',
       api.buildbucket.ci_build(builder='deleted-builder'),
       api.post_process(post_process.DoesNotRun, 'run SDK package unit tests'),
+      api.post_process(post_process.StepTextEquals,
+                       'configure builder.cros_infra_config',
+                       'config not found, assuming deleted'),
+      api.post_process(post_process.SummaryMarkdownRE,
+                       'Missing configuration for deleted-builder'),
       status='FAILURE',
   )
 

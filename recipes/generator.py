@@ -586,7 +586,7 @@ class GeneratorRun:
                 self.properties.gitiles_info.project and
                 self.properties.gitiles_info.path):
           raise recipe_api.StepFailure(
-              'gitiles fetch requested with no fetch infomation supplied')
+              'gitiles fetch requested with no fetch information supplied')
 
       for policy in self.properties.branch_policies:
         if not policy.pattern:
@@ -1176,7 +1176,11 @@ def GenTests(
   yield api.test(
       'fail-validate-props-on-gitiles-fetch-info',
       _props(gitiles_info=generator_pb2.GitilesFetchInfo()),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure, 'validate properties'),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          'gitiles fetch requested with no fetch information supplied',
+      ),
       status='FAILURE',
   )
 

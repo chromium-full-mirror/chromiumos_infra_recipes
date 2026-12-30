@@ -650,7 +650,6 @@ TEST=CQ
       api.post_process(post_process.SummaryMarkdownRE,
                        '.*Projects to operate on must be specified.*'),
       api.post_process(post_process.DropExpectation),
-      # TODO (b/275363240): audit this test.
       status='INFRA_FAILURE',
   )
 
@@ -667,6 +666,5 @@ TEST=CQ
       api.post_process(post_process.SummaryMarkdownRE,
                        '.*A message_template property must specify.*'),
       api.post_process(post_process.DropExpectation),
-      # TODO (b/275363240): audit this test.
       status='INFRA_FAILURE',
   )
