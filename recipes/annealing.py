@@ -359,17 +359,17 @@ def _remove_notice_node(api: RecipeApi, xml_data: str, step_name: str):
 
 
 def _uprev_packages(api, properties, workspace_path, manifest_diffs, dry_run):
-  """Uprev any packages that contain differences
+  """Uprev any packages that contain differences.
 
-    Args:
-      api (object):   See RunSteps documentation
-      properties:     Properties of current annealing run
-      workspace_path: Path to the workspace checkout
-      manifest_diffs: Manifest differences to be upreved
-      dry_run:        Dry run git push or not
+  Args:
+    api: Recipe API object; see RunSteps documentation.
+    properties: AnnealingProperties for the current annealing run.
+    workspace_path: Path to the workspace checkout.
+    manifest_diffs: Dict of manifest differences to be upreved.
+    dry_run: If True, skip git push.
 
-    Return:
-      all_uprevs_passed(bool): True if all uprevs succeeded, False if ANY failed
+  Returns:
+    True if all uprevs succeeded, False if any failed.
   """
   is_staging = not properties.publish_uprevs
   uprev_info = []
@@ -404,8 +404,9 @@ def _uprev_packages(api, properties, workspace_path, manifest_diffs, dry_run):
             api.cros_source.PushUprevRequest([manifest],
                                              'Syncing with internal manifest'))
 
-  # Push the uprevs to the remote
-  return api.cros_source.push_uprev(uprev_info, dry_run, is_staging=is_staging)
+  # Commit uprevs locally, and push on non-dry-run builds.
+  return api.cros_source.push_uprev(uprev_info, dry_run=dry_run,
+                                    commit_only=dry_run, is_staging=is_staging)
 
 
 def _publish_snapshot(api, repo_url, snapshot_ref, prior_commit, snapshot_file,
@@ -817,6 +818,11 @@ def GenTests(api):
           'record new gerrit changes.NAME.read git footers', ''),
       api.post_check(post_process.MustRun, 'record new gerrit changes'),
       api.post_check(post_process.MustRun, 'publish internal snapshot'),
+      api.post_check(
+          post_process.MustRunRE,
+          r'push uprevs\.commit uprevs\.commit uprev changes in .*\.git commit',
+      ),
+      api.post_check(post_process.DoesNotRunRE, r'push uprevs\.push to .*'),
   )
 
   yield api.test(
@@ -1008,6 +1014,11 @@ def GenTests(api):
       api.post_check(post_process.MustRun, 'record new gerrit changes'),
       api.post_check(post_process.MustRun, 'publish internal snapshot'),
       api.post_check(post_process.MustRun, 'publish snapshot metadata'),
+      api.post_check(
+          post_process.MustRunRE,
+          r'push uprevs\.commit uprevs\.commit uprev changes in .*\.git commit',
+      ),
+      api.post_check(post_process.DoesNotRunRE, r'push uprevs\.push to .*'),
   )
 
   yield api.test(
@@ -1026,7 +1037,8 @@ def GenTests(api):
 
   # CQ without bb commit: manifest changes, but no gerrit change to go with it.
   yield api.test(
-      'cq-build-no-commit', api.cv(run_mode=api.cv.FULL_RUN),
+      'cq-build-no-commit',
+      api.cv(run_mode=api.cv.FULL_RUN),
       api.properties(
           AnnealingProperties(manifest_ref='snapshot'),
           **api.binhost_lookup_service.input_properties),
@@ -1049,7 +1061,13 @@ def GenTests(api):
           'record new gerrit changes.NAME.read git footers', ''),
       api.post_check(post_process.MustRun, 'record new gerrit changes'),
       api.post_check(post_process.MustRun, 'publish internal snapshot'),
-      api.post_check(post_process.MustRun, 'publish snapshot metadata'))
+      api.post_check(post_process.MustRun, 'publish snapshot metadata'),
+      api.post_check(
+          post_process.MustRunRE,
+          r'push uprevs\.commit uprevs\.commit uprev changes in .*\.git commit',
+      ),
+      api.post_check(post_process.DoesNotRunRE, r'push uprevs\.push to .*'),
+  )
 
   yield api.test(
       'only-ignored-gerrit-change',
@@ -1160,6 +1178,11 @@ def GenTests(api):
           'record new gerrit changes.NAME.read git footers', ''),
       api.post_check(post_process.MustRun, 'record new gerrit changes'),
       api.post_check(post_process.MustRun, 'publish internal snapshot'),
+      api.post_check(
+          post_process.MustRunRE,
+          r'push uprevs\.commit uprevs\.commit uprev changes in .*\.git commit',
+      ),
+      api.post_check(post_process.DoesNotRunRE, r'push uprevs\.push to .*'),
   )
 
   yield api.test(

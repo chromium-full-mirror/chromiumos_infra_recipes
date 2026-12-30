@@ -2861,12 +2861,7 @@
   },
   {
     "cmd": [],
-    "name": "push uprevs",
-    "~followup_annotations": [
-      "@@@STEP_LOG_LINE@Passed Uprevs@src/overlay@@@",
-      "@@@STEP_LOG_LINE@Passed Uprevs@src/private-overlay@@@",
-      "@@@STEP_LOG_END@Passed Uprevs@@@"
-    ]
+    "name": "push uprevs"
   },
   {
     "cmd": [],
@@ -3060,122 +3055,6 @@
     "name": "push uprevs.commit uprevs.commit uprev changes in src/private-overlay.git commit",
     "~followup_annotations": [
       "@@@STEP_NEST_LEVEL@3@@@"
-    ]
-  },
-  {
-    "cmd": [],
-    "name": "push uprevs.push to src/overlay",
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@1@@@",
-      "@@@STEP_LOG_LINE@repo@[CLEANUP]/chromiumos_workspace/src/overlay@@@",
-      "@@@STEP_LOG_END@repo@@@",
-      "@@@STEP_LOG_LINE@projects@[ProjectInfo(name='[CLEANUP]/chromiumos_workspace/src/overlay/foo.ebuild', path='src/[CLEANUP]/chromiumos_workspace/src/overlay/foo.ebuild', remote='cros', branch='refs/heads/main', rrev='refs/heads/main'), ProjectInfo(name='[CLEANUP]/chromiumos_workspace/src/overlay/foo.ebuild', path='src/[CLEANUP]/chromiumos_workspace/src/overlay/foo.ebuild', remote='cros', branch='refs/heads/main', rrev='refs/heads/main')]@@@",
-      "@@@STEP_LOG_END@projects@@@",
-      "@@@STEP_LOG_LINE@project chosen@ProjectInfo(name='[CLEANUP]/chromiumos_workspace/src/overlay/foo.ebuild', path='src/[CLEANUP]/chromiumos_workspace/src/overlay/foo.ebuild', remote='cros', branch='refs/heads/main', rrev='refs/heads/main')@@@",
-      "@@@STEP_LOG_END@project chosen@@@"
-    ]
-  },
-  {
-    "cmd": [
-      "RECIPE_REPO[depot_tools]/repo",
-      "forall",
-      "-v",
-      "[CLEANUP]/chromiumos_workspace/src/overlay/foo.ebuild",
-      "[CLEANUP]/chromiumos_workspace/src/overlay/foo.ebuild",
-      "-c",
-      "echo $REPO_PROJECT\\|$REPO_PATH\\|$REPO_REMOTE\\|$REPO_RREV\\|$REPO_UPSTREAM"
-    ],
-    "cwd": "[CLEANUP]/chromiumos_workspace/src/overlay",
-    "env_suffixes": {
-      "DEPOT_TOOLS_UPDATE": [
-        "0"
-      ],
-      "PATH": [
-        "RECIPE_REPO[depot_tools]"
-      ]
-    },
-    "infra_step": true,
-    "name": "push uprevs.push to src/overlay.repo forall",
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@2@@@",
-      "@@@STEP_LOG_LINE@raw_io.output_text@[CLEANUP]/chromiumos_workspace/src/overlay/foo.ebuild|src/[CLEANUP]/chromiumos_workspace/src/overlay/foo.ebuild|cros|refs/heads/main|refs/heads/main@@@",
-      "@@@STEP_LOG_LINE@raw_io.output_text@[CLEANUP]/chromiumos_workspace/src/overlay/foo.ebuild|src/[CLEANUP]/chromiumos_workspace/src/overlay/foo.ebuild|cros|refs/heads/main|refs/heads/main@@@",
-      "@@@STEP_LOG_END@raw_io.output_text@@@"
-    ]
-  },
-  {
-    "cmd": [
-      "git",
-      "push",
-      "--dry-run",
-      "--porcelain",
-      "cros",
-      "HEAD:refs/heads/staging-infra-main"
-    ],
-    "cwd": "[CLEANUP]/chromiumos_workspace/src/overlay",
-    "infra_step": true,
-    "name": "push uprevs.push to src/overlay.git push src/overlay",
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@2@@@",
-      "@@@STEP_LOG_END@raw_io.output_text@@@"
-    ]
-  },
-  {
-    "cmd": [],
-    "name": "push uprevs.push to src/private-overlay",
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@1@@@",
-      "@@@STEP_LOG_LINE@repo@[CLEANUP]/chromiumos_workspace/src/private-overlay@@@",
-      "@@@STEP_LOG_END@repo@@@",
-      "@@@STEP_LOG_LINE@projects@[ProjectInfo(name='[CLEANUP]/chromiumos_workspace/src/private-overlay/bar.ebuild', path='src/[CLEANUP]/chromiumos_workspace/src/private-overlay/bar.ebuild', remote='cros', branch='refs/heads/main', rrev='refs/heads/main'), ProjectInfo(name='[CLEANUP]/chromiumos_workspace/src/private-overlay/bar.ebuild', path='src/[CLEANUP]/chromiumos_workspace/src/private-overlay/bar.ebuild', remote='cros', branch='refs/heads/main', rrev='refs/heads/main')]@@@",
-      "@@@STEP_LOG_END@projects@@@",
-      "@@@STEP_LOG_LINE@project chosen@ProjectInfo(name='[CLEANUP]/chromiumos_workspace/src/private-overlay/bar.ebuild', path='src/[CLEANUP]/chromiumos_workspace/src/private-overlay/bar.ebuild', remote='cros', branch='refs/heads/main', rrev='refs/heads/main')@@@",
-      "@@@STEP_LOG_END@project chosen@@@"
-    ]
-  },
-  {
-    "cmd": [
-      "RECIPE_REPO[depot_tools]/repo",
-      "forall",
-      "-v",
-      "[CLEANUP]/chromiumos_workspace/src/private-overlay/bar.ebuild",
-      "[CLEANUP]/chromiumos_workspace/src/private-overlay/bar.ebuild",
-      "-c",
-      "echo $REPO_PROJECT\\|$REPO_PATH\\|$REPO_REMOTE\\|$REPO_RREV\\|$REPO_UPSTREAM"
-    ],
-    "cwd": "[CLEANUP]/chromiumos_workspace/src/private-overlay",
-    "env_suffixes": {
-      "DEPOT_TOOLS_UPDATE": [
-        "0"
-      ],
-      "PATH": [
-        "RECIPE_REPO[depot_tools]"
-      ]
-    },
-    "infra_step": true,
-    "name": "push uprevs.push to src/private-overlay.repo forall",
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@2@@@",
-      "@@@STEP_LOG_LINE@raw_io.output_text@[CLEANUP]/chromiumos_workspace/src/private-overlay/bar.ebuild|src/[CLEANUP]/chromiumos_workspace/src/private-overlay/bar.ebuild|cros|refs/heads/main|refs/heads/main@@@",
-      "@@@STEP_LOG_LINE@raw_io.output_text@[CLEANUP]/chromiumos_workspace/src/private-overlay/bar.ebuild|src/[CLEANUP]/chromiumos_workspace/src/private-overlay/bar.ebuild|cros|refs/heads/main|refs/heads/main@@@",
-      "@@@STEP_LOG_END@raw_io.output_text@@@"
-    ]
-  },
-  {
-    "cmd": [
-      "git",
-      "push",
-      "--dry-run",
-      "--porcelain",
-      "cros",
-      "HEAD:refs/heads/staging-infra-main"
-    ],
-    "cwd": "[CLEANUP]/chromiumos_workspace/src/private-overlay",
-    "infra_step": true,
-    "name": "push uprevs.push to src/private-overlay.git push src/private-overlay",
-    "~followup_annotations": [
-      "@@@STEP_NEST_LEVEL@2@@@",
-      "@@@STEP_LOG_END@raw_io.output_text@@@"
     ]
   },
   {
