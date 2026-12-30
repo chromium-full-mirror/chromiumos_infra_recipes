@@ -168,10 +168,12 @@ def _validate_software_dependencies(api, requests):
   with api.step.nest('software dependencies') as step:
     for t, r in requests.items():
       errs = _invalid_software_dependencies(r.params.software_dependencies)
-      if errs:  #pragma: nocover
+      if errs:
         step.logs[t] = 'Errors in software_dependencies: %s' % ', '.join(
             sorted(errs))
         validation_error = True
+    if validation_error:
+      step.status = api.step.FAILURE
   return validation_error
 
 
@@ -181,7 +183,7 @@ def _invalid_software_dependencies(deps):
   seen = set()
   for dep_oneof in deps:
     dep = dep_oneof.WhichOneof('dep')
-    if dep in seen:  #pragma: nocover
+    if dep in seen:
       errs.append('has duplicate %s' % dep)
     seen.add(dep)
   # Only report duplicates once for each kind.
@@ -203,7 +205,7 @@ def _validate_timeouts(api, requests):
         continue  # pragma: no cover
 
       request_timeout_s = request_timeout.ToTimedelta().total_seconds()
-      if request_timeout_s > 0 and request_timeout_s >= max_timeout_s:  #pragma: nocover
+      if request_timeout_s > 0 and request_timeout_s >= max_timeout_s:
         step.logs[t] = 'Timeout (%s) is larger than maximum timeout (%s)' % (
             request_timeout.ToTimedelta(), max_timeout.ToTimedelta())
         step.status = api.step.FAILURE
@@ -220,7 +222,7 @@ def _validate_scheduling_params(api, requests):
   with api.step.nest('validate scheduling parameters') as step:
     for t, r in requests.items():
       error = _get_scheduling_error(r)
-      if error:  #pragma: nocover
+      if error:
         validation_error = True
         step.logs[t] = error
         step.status = api.step.FAILURE
@@ -236,15 +238,15 @@ _MANAGED_POOL_ALLOW_LIST = (
 
 def _get_scheduling_error(request):
   managed_pool = request.params.scheduling.managed_pool
-  if managed_pool not in _MANAGED_POOL_ALLOW_LIST:  #pragma: nocover
+  if managed_pool not in _MANAGED_POOL_ALLOW_LIST:
     return ('Pool %s not supported. See go/managed-pools-deprecation' %
             Request.Params.Scheduling.ManagedPool.Name(managed_pool))
 
   qs_account = request.params.scheduling.qs_account
   priority = request.params.scheduling.priority
-  if not priority and not qs_account:  #pragma: nocover
+  if not priority and not qs_account:
     return 'Exactly one of priority and qs_account must be set. Found none.'
-  if priority:  #pragma: nocover
+  if priority:
     if qs_account:
       return ('priority and qs_account should not both be set. ' +
               'Got priority: %d and qs_account: %s' % (priority, qs_account))
@@ -2000,7 +2002,7 @@ def summarize(api, enumerations, responses, error_in_requests,
 
 
 def _get_requests_from_properties(api, properties):
-  if properties.HasField('request'):  #pragma: nocover
+  if properties.HasField('request'):
     raise api.step.StepFailure(
         'This request was made using an outdated version of the skylab tool. '
         "Please `skylab update` and try again. If you're stuck on this, "
@@ -2980,7 +2982,9 @@ def GenTests(api):
               },
           ),
       ),
-      # TODO (b/601805505): _validate_software_dependencies does not set step.status = FAILURE.
+      api.post_check(post_process.StepFailure,
+                     'input validation.request.software dependencies'),
+      api.post_check(post_process.StepFailure, 'input validation.request'),
       api.post_check(post_process.StepFailure, 'input validation'),
       api.post_check(
           post_process.LogContains,
