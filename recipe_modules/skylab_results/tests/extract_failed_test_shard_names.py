@@ -2,8 +2,11 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Tests `skylab_results.extract_failed_test_shard_names` aggregation.
+
+Covers empty inputs, shards where no attempt passed, mixed shards where
+only some failed permanently, and shards that passed on a retry.
+"""
 
 from google.protobuf import json_format
 

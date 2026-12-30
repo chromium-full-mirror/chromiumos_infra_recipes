@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises `cros_test_plan_v2.get_testable_builders` filtering and CLI.
+
+Verifies that builders containing `-bazel-` or `-sdknext-` are excluded,
+input builds are written to `builds.jsonl`, and `test_plan get-testable`
+receives `-plan` and `-templateparameter` flags.
+"""
 
 from PB.go.chromium.org.luci.buildbucket.proto import build as build_pb2
 from PB.chromiumos.test.api.test_suite import TestSuite

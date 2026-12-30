@@ -2,8 +2,11 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Smoke-tests `skylab_results` test API helper constructors.
+
+Invokes `hw_test()`, `skylab_task()`, and `skylab_result()` on
+`api.skylab_results.test_api` to ensure they construct cleanly.
+"""
 
 DEPS = [
     'recipe_engine/assertions',

@@ -2,8 +2,13 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises cases where `enabled_on_changes` disables test planning v2.
+
+Covers changes rejected because a file is outside `file_allowlist_regexps`
+or matches `file_blocklist_regexps`, a branch is outside
+`branch_allowlist_regexps`, no migration config matches, or the project is
+in `project_blocklist`.
+"""
 
 from PB.go.chromium.org.luci.buildbucket.proto.common import GerritChange
 from PB.recipe_modules.chromeos.cros_test_plan_v2.cros_test_plan_v2 import CrosTestPlanV2Properties

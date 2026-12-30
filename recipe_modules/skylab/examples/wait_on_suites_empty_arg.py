@@ -2,8 +2,10 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises `skylab.wait_on_suites` with an empty task list.
+
+Verifies that waiting on no Skylab tasks returns an empty response list.
+"""
 
 from google.protobuf import duration_pb2
 

@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises `relevant_plans` and `generate_hw_test_plans` end-to-end.
+
+Verifies that multiple CLs for the same project are grouped into a single
+`test_plan relevant-plans` invocation and that `generate_hw_test_plans`
+parses the resulting `HWTestPlan` protos.
+"""
 
 from google.protobuf import json_format
 from google.protobuf import text_format

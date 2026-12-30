@@ -2,10 +2,14 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=protected-access
+"""Tests `skylab.apply_qs_account_overrides` footer and tag precedence.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+Covers `p0`–`p3_cq_unmanaged` overrides, ignoring `p4_cq_unmanaged` and
+malformed or missing bug IDs, picking the highest priority footer among
+multiple entries, `pupr` CL tag fallback, and footer precedence over `pupr`.
+"""
+
+# pylint: disable=protected-access
 
 from recipe_engine import post_process
 

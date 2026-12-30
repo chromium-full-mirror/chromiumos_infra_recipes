@@ -2,11 +2,14 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+"""Tests request batching in `skylab.batch_requests` and `schedule_suites`.
+
+Verifies that `batch_requests` splits dictionaries by `batch_size` without
+dropping entries, and that scheduling 101 `UnitHwTest` items produces two
+`cros_test_platform` builds while returning all 101 tasks.
+"""
+
 # pylint: disable=protected-access
-
-# pylint: disable=missing-module-docstring
-
-"""Tests for skylab.batch_requests."""
 
 from google.protobuf import duration_pb2
 from RECIPE_MODULES.chromeos.skylab_results.structs import UnitHwTest

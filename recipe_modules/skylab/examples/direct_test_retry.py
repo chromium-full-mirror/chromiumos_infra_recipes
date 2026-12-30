@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises direct Tast test retries in `skylab.schedule_suites`.
+
+Verifies that with `chromeos.skylab.direct_tast_testing` enabled, only
+CFT suites listed in `tast_first_class_tests` retry individual failed test
+cases (e.g. `tast.test1`) rather than re-running the whole shard.
+"""
 
 from google.protobuf import duration_pb2
 

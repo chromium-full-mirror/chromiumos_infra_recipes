@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises `skylab.wait_on_suites` across response formats and failures.
+
+Verifies case-insensitive task matching across multiple `cros_test_platform`
+builds, compressed wire format without JSON output, cancelled infra
+failures, and builds missing response properties.
+"""
 
 from google.protobuf import duration_pb2
 

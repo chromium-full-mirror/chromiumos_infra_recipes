@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises `relevant_plans` fallback to the default source test plan.
+
+Verifies that when a change matches no files but its migration config sets
+`fallback_to_default`, `relevant_plans` returns the fallback default plan
+alongside plans found for other changes.
+"""
 
 from google.protobuf import text_format
 

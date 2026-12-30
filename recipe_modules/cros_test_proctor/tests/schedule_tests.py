@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Tests `cros_test_proctor.schedule_tests` filtering and splitting behavior.
+
+Covers basic scheduling, skipping already-passed tests on retries,
+splitting `cros_test_platform` tasks per build target, and skipping
+previously failed hardware suites that are now exonerable.
+"""
 
 from PB.recipe_modules.chromeos.cros_test_proctor.proctor import \
   ProctorProperties

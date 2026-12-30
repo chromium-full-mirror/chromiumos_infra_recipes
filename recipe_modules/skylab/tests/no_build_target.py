@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Tests `skylab.schedule_suites` when container metadata lacks a target.
+
+Verifies that requesting container execution for an unindexed build target
+reports an error summary on the configure step and skips calling
+`buildbucket.schedule`.
+"""
 
 import functools
 

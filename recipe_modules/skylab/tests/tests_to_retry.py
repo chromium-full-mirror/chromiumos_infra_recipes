@@ -2,10 +2,14 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=protected-access
+"""Tests `skylab._tests_to_retry` selection for Tast first-class retries.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+Verifies an empty `ExecuteResponse` yields no retries, while a failed task
+with a passed provision prejob returns failed test case names when
+`tast_first_class` is true and task shard names otherwise.
+"""
+
+# pylint: disable=protected-access
 
 from google.protobuf import json_format
 

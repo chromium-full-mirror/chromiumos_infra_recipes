@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Tests `skylab_results.extract_failed_test_case_names` filtering rules.
+
+Covers empty inputs, `ensure_complete` handling for non-completed task
+lifecycles, aggregation across multiple runs, excluding tests that passed
+on another attempt, and skipping tasks with missing or failed prejobs.
+"""
 
 from google.protobuf import json_format
 

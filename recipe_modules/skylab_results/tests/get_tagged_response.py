@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Tests `skylab_results.get_tagged_execute_responses_from_build`.
+
+Verifies that a build without `compressed_responses` yields an empty map,
+while a build containing compressed responses decodes the expected tagged
+`ExecuteResponse`.
+"""
 
 from google.protobuf.json_format import MessageToDict
 

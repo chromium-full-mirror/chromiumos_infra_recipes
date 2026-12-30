@@ -2,8 +2,11 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises `cros_test_plan_v2.dirmd_update` command invocation.
+
+Verifies that calling `dirmd_update` runs `test_plan chromeos-dirmd-update`
+with the workspace root, target table, and debug logging flags.
+"""
 
 from recipe_engine import post_process
 

@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises `cros_test_proctor.get_testable_builders` across edge cases.
+
+Verifies the happy path returning matching builders as well as short-circuit
+behavior when no relevant plans exist, the build list is empty, or no build
+specifies a `build_target` property.
+"""
 
 from google.protobuf import json_format
 

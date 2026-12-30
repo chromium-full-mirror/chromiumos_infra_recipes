@@ -2,8 +2,11 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Tests `skylab_results.translate_result` verdict and lifecycle mapping.
+
+Verifies that `VERDICT_PASSED` maps to `SUCCESS`, `VERDICT_FAILED` maps to
+`FAILURE`, and `LIFE_CYCLE_ABORTED` maps to `INFRA_FAILURE`.
+"""
 
 from google.protobuf import json_format
 

@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises `skylab_results.get_previous_results` across multiple builds.
+
+Verifies that matching tasks are retrieved and correlated from previous
+`cros_test_platform` build IDs while absent requested units and extra
+unrequested build responses are ignored.
+"""
 
 from PB.test_platform.taskstate import TaskState
 from RECIPE_MODULES.chromeos.skylab_results.structs import UnitHwTest

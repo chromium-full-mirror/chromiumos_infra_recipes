@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises CTPv1-compatible test plan generation via cros_test_plan_v2.
+
+Verifies `relevant_plans` and `generate_hw_test_plans` pass `-ctpv1` and
+`-generatetestplanreq` when `generate_ctpv1_format` is set, and asserts
+that omitting `generate_test_plan_request` raises `ValueError`.
+"""
 
 from google.protobuf import text_format
 

@@ -2,8 +2,13 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises `cros_tool_runner` CLI wrappers, validation, and DUT lookup.
+
+Covers `ensure_cros_tool_runner`, `provision`, `find_tests`, `pre_process`,
+`test`, and `upload_to_tko` (including `ValueError` checks for missing
+inputs), plus `read_dut_hostname` across legacy, GCE, prefixed, and
+cloudbot bot IDs.
+"""
 
 from PB.chromiumos.build.api import container_metadata
 from PB.chromiumos.test.api import cros_tool_runner_cli as ctr

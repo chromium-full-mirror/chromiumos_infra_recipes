@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises `cros_test_proctor.run_proctor` and `test_summary` across modes.
+
+Covers retry history filtering, additional test suites from git footers,
+multiple requests per `cros_test_platform` build, async execution skipping
+collection, test plan v2, empty build lists, and test summary revision.
+"""
 
 from PB.chromiumos.common import BuildTarget
 from PB.go.chromium.org.luci.buildbucket.proto import build as build_pb2

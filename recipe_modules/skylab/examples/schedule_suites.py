@@ -2,8 +2,13 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises `skylab.schedule_suites` and quota account configuration.
+
+Covers license and swarming dimension attachments, CFT/TRv2 sharded suites,
+`set_qs_account`, `apply_qs_account_overrides`, `require_stable_devices`,
+`build_target_critical_allowlist`, `exclude_sub_invs`, experiments, and
+`sheriff_rotations` propagation.
+"""
 
 from typing import Callable, Dict
 

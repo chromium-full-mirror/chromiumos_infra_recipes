@@ -2,8 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# pylint: disable=missing-module-docstring
-# TODO(b/303696694): Add a simple docstring here.
+"""Exercises `-plan` and `-templateparameter` deduplication in plan generation.
+
+Calls `generate_hw_test_plans` with one templated Starlark file, the same
+file with two parameter sets, and two distinct files with identical
+parameters, verifying the CLI flags passed to `test_plan generate`.
+"""
 
 from PB.chromiumos.test.api.test_suite import TestSuite
 from PB.chromiumos.test.plan import source_test_plan as source_test_plan_pb2
