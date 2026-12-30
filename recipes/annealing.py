@@ -378,31 +378,28 @@ def _uprev_packages(api, properties, workspace_path, manifest_diffs, dry_run):
     compressed_response = base64.b64encode(
         zlib.compress(response.SerializeToString()))
     api.easy.set_properties_step(compressed_uprev_response=compressed_response)
-    for ebuild in response.modified_ebuilds:
-      # TODO(b/192099206): When recipes moves to python3 clean this up with
-      # default values
-      uprev_info.append(
-          api.cros_source.PushUprevRequest([ebuild.path],
-                                           'Marking set of ebuilds as stable'))
+    uprev_info.append(
+        api.cros_source.PushUprevRequest(
+            [ebuild.path for ebuild in response.modified_ebuilds],
+            'Marking set of ebuilds as stable',
+        ))
 
     with api.step.nest('revbump chrome'):
       responses = api.cros_build_api.PackageService.RevBumpChrome(
           RevBumpChromeRequest(), name='revbump chrome').responses
 
       for response in responses:
-        for ebuild in response.modified_ebuilds:
-          uprev_info.append(
-              api.cros_source.PushUprevRequest([ebuild.path],
-                                               'Revbumping chrome'))
+        uprev_info.append(
+            api.cros_source.PushUprevRequest(
+                [ebuild.path for ebuild in response.modified_ebuilds],
+                'Revbumping chrome',
+            ))
 
     # Treat the manifest changes as if they were an uprev
-    for _, files in manifest_diffs.items():
-      for manifest in files:
-        # TODO(b/192099206): When recipes moves to python3 clean this up with
-        # default values
-        uprev_info.append(
-            api.cros_source.PushUprevRequest([manifest],
-                                             'Syncing with internal manifest'))
+    for files in manifest_diffs.values():
+      uprev_info.append(
+          api.cros_source.PushUprevRequest(files,
+                                           'Syncing with internal manifest'))
 
   # Commit uprevs locally, and push on non-dry-run builds.
   return api.cros_source.push_uprev(uprev_info, dry_run=dry_run,

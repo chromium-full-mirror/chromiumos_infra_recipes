@@ -40,13 +40,12 @@ def RunSteps(api, properties):
           UprevPackagesResponse.Ebuild(path=ebuild_path2)
       ], version='123.456.789.0')
 
-  uprev_info = []
-  for ebuild in uprev_response.modified_ebuilds:
-    uprev_info.append(
-        api.cros_source.PushUprevRequest(
-            [ebuild.path],
-            'cros_source: uprev test subject',
-        ))
+  uprev_info = [
+      api.cros_source.PushUprevRequest(
+          [ebuild.path for ebuild in uprev_response.modified_ebuilds],
+          'cros_source: uprev test subject',
+      )
+  ]
 
   api.cros_source.push_uprev(
       uprev_info,

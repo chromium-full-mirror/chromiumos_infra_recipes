@@ -10,9 +10,10 @@ from collections import OrderedDict
 from collections import namedtuple
 import contextlib
 import copy
+import dataclasses
 import multiprocessing
 import re
-from typing import Any, Dict, List, Optional, OrderedDict as OrderedDict_type
+from typing import Any, Dict, List, Optional, OrderedDict as OrderedDict_type, Union
 import zlib
 
 from google.protobuf.json_format import MessageToDict
@@ -65,14 +66,18 @@ ALLOWED_MANIFEST_SOURCES = [
 
 class CrosSourceApi(RecipeApi):
   """A module for CrOS-specific source steps."""
-  # TODO(b/192099206): add default values when recipe upgrades to python3
-  # PushUprevRequest:
-  #   modified_files (list[path]): Path to modified file.
-  #   message_subject (string): String to use as the commit subject.
-  PushUprevRequest = namedtuple('PushUprevRequest', [
-      'modified_files',
-      'message_subject',
-  ])
+
+  @dataclasses.dataclass
+  class PushUprevRequest:
+    """Request to commit and push modified files for an uprev.
+
+    Attributes:
+      modified_files: Paths to modified files to commit and push.
+      message_subject: String to use as the commit subject.
+    """
+
+    modified_files: List[Union[str, Path]]
+    message_subject: str
 
   def __init__(self, properties, *args, **kwargs):
     super().__init__(*args, **kwargs)
@@ -1555,9 +1560,11 @@ class CrosSourceApi(RecipeApi):
       self.m.easy.set_properties_step(
           compressed_uprev_response=compressed_response)
 
-      for ebuild in response.modified_ebuilds:
-        uprev_info.append(
-            self.m.cros_source.PushUprevRequest([ebuild.path], push_subject))
+      uprev_info.append(
+          self.m.cros_source.PushUprevRequest(
+              [ebuild.path for ebuild in response.modified_ebuilds],
+              push_subject,
+          ))
 
       # Push the uprevs to the remote.
       return self.m.cros_source.push_uprev(
@@ -1590,8 +1597,8 @@ class CrosSourceApi(RecipeApi):
     """Commit and push any upreved packages to its remote.
 
     Args:
-      uprev_response (list[PushUprevRequest]): Named tuple containing the
-        modified ebuild and associated message subject.
+      uprev_response (list[PushUprevRequest]): Requests containing modified
+        files and associated commit message subjects.
       dry_run (bool): Dry run git push or not.
       commit_only (bool): Whether to skip the push step.
       is_staging (bool): Whether the builder is a staging builder.
@@ -1611,23 +1618,22 @@ class CrosSourceApi(RecipeApi):
       # Cycle through modified ebuilds
       with self.m.step.nest('retrieve project information'):
         for item in uprev_response:
-          # TODO(b/192099206): When recipes moves to python3, this will be
-          # cleaner with default values
-          path = str(item.modified_files[0])
-          # self.m.assertions.assertEqual(item, 0)
-          with self.m.context(
-              cwd=self.m.path.abs_to_path(self.m.path.dirname(path))):
-            repository = self.m.git.repository_root(
-                step_name='repo for {}'.format(
-                    self.m.path.relpath(path, self.m.src_state.workspace_path)))
+          for raw_path in item.modified_files:
+            path = str(raw_path)
+            with self.m.context(
+                cwd=self.m.path.abs_to_path(self.m.path.dirname(path))):
+              repository = self.m.git.repository_root(
+                  step_name='repo for {}'.format(
+                      self.m.path.relpath(path,
+                                          self.m.src_state.workspace_path)))
 
-            if repository in modified_ebuilds_by_repository:
-              modified_ebuilds_by_repository[repository].modified_files.append(
-                  path)
-            else:
-              modified_ebuilds_by_repository[
-                  repository] = self.PushUprevRequest([path],
-                                                      item.message_subject)
+              if repository in modified_ebuilds_by_repository:
+                modified_ebuilds_by_repository[
+                    repository].modified_files.append(path)
+              else:
+                modified_ebuilds_by_repository[
+                    repository] = self.PushUprevRequest([path],
+                                                        item.message_subject)
 
       with self.m.step.nest('commit uprevs'):
         # Cycle through the modified ebuild and push the change.
