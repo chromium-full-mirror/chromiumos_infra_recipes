@@ -5,6 +5,8 @@
 # pylint: disable=missing-module-docstring
 # TODO(b/303696694): Add a simple docstring here.
 
+from recipe_engine import post_process
+
 from PB.go.chromium.org.luci.buildbucket.proto import common as common_pb2
 from PB.test_platform.steps.execution import ExecuteResponse
 from PB.test_platform.taskstate import TaskState
@@ -104,7 +106,9 @@ def GenTests(api):
   yield api.test(
       'basic',
       api.buildbucket.build(build),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepException, 'print results (3)'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     r'No results dumped; Likely a tast crash'),
       status='INFRA_FAILURE',
   )
 
@@ -119,7 +123,11 @@ def GenTests(api):
 
   yield api.test(
       'resultdb-not-enabled',
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.DoesNotRun,
+                     'process tast output (2).upload test results to rdb'),
+      api.post_check(post_process.StepException, 'print results (3)'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     r'No results dumped; Likely a tast crash'),
       status='INFRA_FAILURE',
   )
 
@@ -127,7 +135,11 @@ def GenTests(api):
   yield api.test(
       'non-critical',
       api.buildbucket.build(build),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.MustRun,
+                     'process tast output (2).exonerate ResultDB results'),
+      api.post_check(post_process.StepException, 'print results (3)'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     r'No results dumped; Likely a tast crash'),
       status='INFRA_FAILURE',
   )
 
@@ -145,6 +157,10 @@ def GenTests(api):
                   'name': 'amd64-generic'
               }
           }),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.MustRun,
+                     'process tast output (2).upload test results to rdb'),
+      api.post_check(post_process.StepException, 'print results (3)'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     r'No results dumped; Likely a tast crash'),
       status='INFRA_FAILURE',
   )

@@ -5,6 +5,8 @@
 # pylint: disable=missing-module-docstring
 # TODO(b/303696694): Add a simple docstring here.
 
+from recipe_engine import post_process
+
 from PB.chromiumos.repo_cache_state import RepoState
 
 DEPS = [
@@ -43,7 +45,14 @@ def GenTests(api):
       attempt_retry_repo(api, 2),
       attempt_retry_repo(api, 3),
       api.repo.repo_current_state(RepoState.STATE_UNSPECIFIED),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepException,
+                     'ensure synced checkout.repo init'),
+      api.post_check(post_process.MustRun,
+                     'ensure synced checkout.sleep 10 min, try repo again'),
+      api.post_check(post_process.MustRun,
+                     'ensure synced checkout.clear repo locks'),
+      api.post_check(post_process.StepException,
+                     'ensure synced checkout.repo sync'),
       status='INFRA_FAILURE',
   )
 
@@ -53,7 +62,15 @@ def GenTests(api):
       attempt_retry_repo(api, 2),
       attempt_retry_repo(api, 3),
       api.repo.repo_current_state(RepoState.STATE_CLEAN),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepException,
+                     'ensure synced checkout.repo init'),
+      api.post_check(post_process.MustRun,
+                     'ensure synced checkout.sleep 10 min, try repo again'),
+      api.post_check(post_process.MustRun,
+                     'ensure synced checkout.ensure clean checkout'),
+      # TODO (b/601805230): clear repo locks on retry when initial state is STATE_CLEAN.
+      api.post_check(post_process.StepException,
+                     'ensure synced checkout.repo sync'),
       status='INFRA_FAILURE',
   )
 
@@ -63,7 +80,14 @@ def GenTests(api):
       attempt_retry_repo(api, 2),
       attempt_retry_repo(api, 3),
       api.repo.repo_current_state(RepoState.STATE_DIRTY),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepException,
+                     'ensure synced checkout.repo init'),
+      api.post_check(post_process.MustRun,
+                     'ensure synced checkout.sleep 10 min, try repo again'),
+      api.post_check(post_process.MustRun,
+                     'ensure synced checkout.clear repo locks'),
+      api.post_check(post_process.StepException,
+                     'ensure synced checkout.repo sync'),
       status='INFRA_FAILURE',
   )
 

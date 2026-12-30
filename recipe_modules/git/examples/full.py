@@ -5,6 +5,8 @@
 # pylint: disable=missing-module-docstring
 # TODO(b/303696694): Add a simple docstring here.
 
+from recipe_engine import post_process
+
 DEPS = [
     'recipe_engine/assertions',
     'recipe_engine/path',
@@ -162,7 +164,11 @@ def GenTests(api):
   yield api.test(
       'is-merge-commit-fails',
       api.step_data('git log (2)', retcode=1),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepException, 'git log (2)'),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          r"Step\('git log \(2\)'\) \(retcode: 1\)",
+      ),
       status='INFRA_FAILURE',
   )
 

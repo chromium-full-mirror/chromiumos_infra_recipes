@@ -5,6 +5,8 @@
 # pylint: disable=missing-module-docstring
 # TODO(b/303696694): Add a simple docstring here.
 
+from recipe_engine import post_process
+
 DEPS = [
     'recipe_engine/assertions',
     'recipe_engine/step',
@@ -49,7 +51,10 @@ def GenTests(api):
       'other-failure',
       attempt_git_step(1, 'push', retcode=1,
                        stdout='! HEAD:refs/fake [remote failed]'),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepException,
+                     'update ref.git transaction.git push'),
+      api.post_check(post_process.DoesNotRun,
+                     'update ref.git transaction.git fetch'),
       status='INFRA_FAILURE',
   )
 
@@ -71,7 +76,14 @@ def GenTests(api):
       ),
       attempt_git_step(3, 'push', retcode=1,
                        stdout='! HEAD:refs/fake [remote rejected]'),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure, 'update ref'),
+      api.post_check(post_process.MustRun,
+                     'update ref.git transaction attempt 1 of 2.git push'),
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          r'The transaction could not be completed in the allowed number of '
+          r'retries\.',
+      ),
       status='FAILURE',
   )
 

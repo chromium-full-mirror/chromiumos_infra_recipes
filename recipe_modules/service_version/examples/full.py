@@ -5,6 +5,8 @@
 # pylint: disable=missing-module-docstring
 # TODO(b/303696694): Add a simple docstring here.
 
+from recipe_engine import post_process
+
 from PB.recipe_modules.chromeos.service_version.service_version import ServiceVersionProperties
 from PB.test_platform import service_version
 
@@ -41,7 +43,11 @@ def GenTests(api):
                       version=service_version.ServiceVersion(
                           crosfleet_tool=4, skylab_tool=3))
           }),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepSuccess,
+                     'validate crosfleet tool version'),
+      api.post_check(post_process.StepFailure, 'validate skylab tool version'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     r'outdated version of the skylab tool'),
       status='FAILURE',
   )
 
@@ -54,7 +60,11 @@ def GenTests(api):
                       version=service_version.ServiceVersion(
                           crosfleet_tool=3, skylab_tool=4))
           }),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'validate crosfleet tool version'),
+      api.post_check(post_process.DoesNotRun, 'validate skylab tool version'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     r'outdated version of the crosfleet tool'),
       status='FAILURE',
   )
 
@@ -67,7 +77,11 @@ def GenTests(api):
                       version=service_version.ServiceVersion(
                           crosfleet_tool=3, skylab_tool=3))
           }),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'validate crosfleet tool version'),
+      api.post_check(post_process.DoesNotRun, 'validate skylab tool version'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     r'outdated version of the crosfleet tool'),
       status='FAILURE',
   )
 
