@@ -206,7 +206,7 @@ From the `infra/recipes` directory:
 # Run runner.py unit tests
 vpython3 recipes/test_dagwood_firmware.resources/runner_test.py -v
 
-# Train expectation files and update generated docs (README.recipes.md)
+# Train expectation files
 ./recipes.py test train --filter test_dagwood_firmware
 ```
 

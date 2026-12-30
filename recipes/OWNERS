@@ -20,7 +20,6 @@ per-file android_uprev.proto = file:chromiumos/owners:v1:/arc/OWNERS.infra
 per-file android_uprev_orchestrator.py = file:chromiumos/owners:v1:/arc/OWNERS.infra
 per-file build_android_uprev.py = file:chromiumos/owners:v1:/arc/OWNERS.infra
 per-file uprev_preview.proto = file:chromiumos/owners:v1:/arc/OWNERS.infra
-per-file uprev_preview_auto.py = file:chromiumos/owners:v1:/arc/OWNERS.infra
 
 per-file cipd_uprev.p* = set noparent
 per-file cipd_uprev.p* = file:chromiumos/owners:v1:/infra/OWNERS.tse
