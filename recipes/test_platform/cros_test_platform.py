@@ -2736,7 +2736,8 @@ def GenTests(api):
   yield api.test(
       'no-requests',
       _set_build(bucket='external'),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.SummaryMarkdownRE,
+                     r'Must set "requests" in input properties'),
       status='FAILURE',
   )
 
@@ -2747,9 +2748,17 @@ def GenTests(api):
       api.properties(
           CrosTestPlatformProperties(
               request=Request(),
-              requests={'first': Request()},
+              requests={
+                  'first':
+                      Request(
+                          params=Request.Params(
+                              decorations=Request.Params.Decorations(
+                                  tags=['label-pool:recipesTest'])))
+              },
           )),
-      # TODO (b/275363240): audit this test.
+      api.post_check(
+          post_process.SummaryMarkdownRE,
+          'This request was made using an outdated version of the skylab tool'),
       status='FAILURE',
   )
 
@@ -2763,21 +2772,45 @@ def GenTests(api):
                   'first':
                       Request(
                           params=Request.Params(
+                              decorations=Request.Params.Decorations(
+                                  tags=['label-pool:recipesTest']),
                               scheduling=Request.Params.Scheduling(
                                   priority=100), time=Request.Params.Time(
                                       maximum_duration=duration_pb2.Duration(
                                           seconds=3600))),
                       )
               })),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'input validation.request.validate timeouts'),
+      api.post_check(
+          post_process.LogContains,
+          'input validation.request.validate timeouts', 'first',
+          ['Timeout (1:00:00) is larger than maximum timeout (0:00:00)']),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'request validation failed'),
       status='FAILURE',
   )
 
   yield api.test(
       'neither-priority-and-qs_account-set',
       _set_build(bucket='external'),
-      api.properties(CrosTestPlatformProperties(requests={'first': Request()})),
-      # TODO (b/275363240): audit this test.
+      api.properties(
+          CrosTestPlatformProperties(
+              requests={
+                  'first':
+                      Request(
+                          params=Request.Params(
+                              decorations=Request.Params.Decorations(
+                                  tags=['label-pool:recipesTest'])))
+              })),
+      api.post_check(post_process.StepFailure,
+                     'input validation.request.validate scheduling parameters'),
+      api.post_check(
+          post_process.LogContains,
+          'input validation.request.validate scheduling parameters', 'first',
+          ['Exactly one of priority and qs_account must be set. Found none.']),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'request validation failed'),
       status='FAILURE',
   )
 
@@ -2791,11 +2824,19 @@ def GenTests(api):
                   'first':
                       Request(
                           params=Request.Params(
+                              decorations=Request.Params.Decorations(
+                                  tags=['label-pool:recipesTest']),
                               scheduling=Request.Params.Scheduling(
                                   priority=300)),
                       )
               })),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'input validation.request.validate scheduling parameters'),
+      api.post_check(post_process.LogContains,
+                     'input validation.request.validate scheduling parameters',
+                     'first', ['priority 300 is out of valid range [50, 255]']),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'request validation failed'),
       status='FAILURE',
   )
 
@@ -2809,11 +2850,20 @@ def GenTests(api):
                   'first':
                       Request(
                           params=Request.Params(
+                              decorations=Request.Params.Decorations(
+                                  tags=['label-pool:recipesTest']),
                               scheduling=Request.Params.Scheduling(
                                   priority=100, qs_account='foo-qs-account')),
                       )
               })),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'input validation.request.validate scheduling parameters'),
+      api.post_check(post_process.LogContains,
+                     'input validation.request.validate scheduling parameters',
+                     'first',
+                     ['priority and qs_account should not both be set.']),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'request validation failed'),
       status='FAILURE',
   )
 
@@ -2826,12 +2876,20 @@ def GenTests(api):
                   'first':
                       Request(
                           params=Request.Params(
+                              decorations=Request.Params.Decorations(
+                                  tags=['label-pool:recipesTest']),
                               scheduling=Request.Params.Scheduling(
                                   priority=120,
                                   managed_pool='MANAGED_POOL_BVT',
                               )))
               })),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'input validation.request.validate scheduling parameters'),
+      api.post_check(post_process.LogContains,
+                     'input validation.request.validate scheduling parameters',
+                     'first', ['Pool MANAGED_POOL_BVT not supported.']),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'request validation failed'),
       status='FAILURE',
   )
 
@@ -2839,12 +2897,24 @@ def GenTests(api):
       'skylab-tool-launched-build-with-invalid-service-version',
       _set_build(bucket='external'),
       api.properties(
-          CrosTestPlatformProperties(requests={'first': Request()}), **{
+          CrosTestPlatformProperties(
+              requests={
+                  'first':
+                      Request(
+                          params=Request.Params(
+                              decorations=Request.Params.Decorations(
+                                  tags=['label-pool:recipesTest'])))
+              }),
+          **{
               '$chromeos/service_version':
                   ServiceVersionProperties(
                       version=service_version_pb.ServiceVersion(skylab_tool=3)),
           }),
-      # TODO (b/275363240): audit this test.
+      api.post_check(
+          post_process.StepFailure,
+          'input validation.service version.validate skylab tool version'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'outdated version of the skylab tool'),
       status='FAILURE',
   )
 
@@ -2852,12 +2922,26 @@ def GenTests(api):
       'skylab-tool-launched-build-with-valid-service-version',
       _set_build(bucket='external'),
       api.properties(
-          CrosTestPlatformProperties(requests={'first': Request()}), **{
+          CrosTestPlatformProperties(
+              requests={
+                  'first':
+                      Request(
+                          params=Request.Params(
+                              decorations=Request.Params.Decorations(
+                                  tags=['label-pool:recipesTest'])))
+              }),
+          **{
               '$chromeos/service_version':
                   ServiceVersionProperties(
                       version=service_version_pb.ServiceVersion(skylab_tool=4)),
           }),
-      # TODO (b/275363240): audit this test.
+      api.post_check(
+          post_process.StepSuccess,
+          'input validation.service version.validate skylab tool version'),
+      api.post_check(post_process.StepFailure,
+                     'input validation.request.validate scheduling parameters'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'request validation failed'),
       status='FAILURE',
   )
 
@@ -2870,6 +2954,8 @@ def GenTests(api):
                   'first':
                       Request(
                           params=Request.Params(
+                              decorations=Request.Params.Decorations(
+                                  tags=['label-pool:recipesTest']),
                               scheduling=Request.Params.Scheduling(
                                   qs_account='foo-qs-account'),
                               software_dependencies=[
@@ -2894,7 +2980,14 @@ def GenTests(api):
               },
           ),
       ),
-      # TODO (b/275363240): audit this test.
+      # TODO (b/601805505): _validate_software_dependencies does not set step.status = FAILURE.
+      api.post_check(post_process.StepFailure, 'input validation'),
+      api.post_check(
+          post_process.LogContains,
+          'input validation.request.software dependencies', 'first',
+          ['has duplicate chromeos_build, has duplicate rw_firmware_build']),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'request validation failed'),
       status='FAILURE',
   )
 
@@ -3176,7 +3269,8 @@ def GenTests(api):
           'execute',
           ExecuteResponses(tagged_responses={}),
       ),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure, 'summarize'),
+      api.post_check(post_process.SummaryMarkdownRE, 'No requests ran'),
       status='FAILURE',
   )
 
@@ -3227,7 +3321,10 @@ def GenTests(api):
                           ])
               }),
       ),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'summarize.default task results.failed all attempts'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'Failed with complete results: 1 request'),
       status='FAILURE',
   )
 
@@ -3384,7 +3481,10 @@ def GenTests(api):
                       )
               }),
       ),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'summarize.default task results.bot parameters rejected'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'Bot parameters rejected: 1 request'),
       status='FAILURE',
   )
 
@@ -3419,7 +3519,11 @@ def GenTests(api):
                       )
               }),
       ),
-      # TODO (b/275363240): audit this test.
+      api.post_check(
+          post_process.StepFailure,
+          'summarize.default task results.timed out waiting for dut'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'Failed with incomplete results: 1 request'),
       status='FAILURE',
   )
 
@@ -3454,7 +3558,10 @@ def GenTests(api):
                       ),
               }),
       ),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'summarize.default task results.cancelled before run'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'Failed with incomplete results: 1 request'),
       status='FAILURE',
   )
 
@@ -3482,11 +3589,14 @@ def GenTests(api):
                           task_results=[aborted_task_result
                                        ], consolidated_results=[
                                            ExecuteResponse.ConsolidatedResult(
-                                               attempts=task_results)
+                                               attempts=[aborted_task_result])
                                        ])
               }),
       ),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'summarize.default task results.cancelled during run'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'Failed with incomplete results: 1 request'),
       status='FAILURE',
   )
 
@@ -3527,7 +3637,12 @@ def GenTests(api):
                                           verdict='VERDICT_FAILED'))
               }),
       ),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'enumerate tests.enumeration error'),
+      api.post_check(post_process.StepFailure,
+                     'summarize.default task results.enumeration error'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     'Failed with incomplete results: 1 request'),
       status='FAILURE',
   )
 
@@ -3595,7 +3710,12 @@ def GenTests(api):
                           ]),
               }),
       ),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure,
+                     'summarize.first task results.failed all attempts'),
+      api.post_check(post_process.StepFailure,
+                     'summarize.second task results.failed all attempts'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     '2 out of 2 requests were unsuccessful'),
       status='FAILURE',
   )
 
@@ -3632,7 +3752,9 @@ def GenTests(api):
       ),
       api.post_check(lambda check, steps: check(
           len(GetBuildProperties(steps).get('compressed_responses', {})) > 0)),
-      # TODO (b/275363240): audit this test.
+      api.post_check(post_process.StepFailure, 'summarize'),
+      api.post_check(post_process.SummaryMarkdownRE,
+                     '5 out of 6 requests were unsuccessful'),
       status='FAILURE',
   )
 
